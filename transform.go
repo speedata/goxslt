@@ -283,6 +283,16 @@ type TransformOptions struct {
 	MessageWriter   io.Writer                         // output for xsl:message (default os.Stderr)
 	Parameters      map[string]goxpath.Sequence       // stylesheet parameters (overrides xsl:param defaults)
 	InitialTemplate string                            // if set, call this named template instead of apply-templates on the document root
+
+	// InitialMode names the mode in which the initial apply-templates runs.
+	// Empty, "#default" and "#unnamed" select the default mode. A name that
+	// no template rule or xsl:mode declaration uses is error XTDE0045.
+	InitialMode string
+
+	// InitialMatchSelection is the sequence the initial apply-templates
+	// processes. Nil means the source document node. Only nodes are
+	// supported.
+	InitialMatchSelection goxpath.Sequence
 }
 
 // Transform applies the compiled stylesheet to the source document and returns
@@ -511,6 +521,9 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	}
 
 	// Start transformation.
+	if opts.InitialTemplate != "" && (opts.InitialMode != "" || opts.InitialMatchSelection != nil) {
+		return nil, fmt.Errorf("initial-template cannot be combined with initial-mode or initial match selection")
+	}
 	if opts.InitialTemplate != "" {
 		// Call the named template directly.
 		tmpl, ok := ss.NamedTemplates[opts.InitialTemplate]
@@ -522,7 +535,29 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		}
 	} else {
 		// Default: apply-templates to the document node.
-		if err := tc.ApplyTemplates(ss.DefaultMode, []goxml.XMLNode{sourceDoc}); err != nil {
+		mode := ss.DefaultMode
+		switch opts.InitialMode {
+		case "", "#default", "#unnamed":
+		default:
+			m, ok := ss.Modes[opts.InitialMode]
+			if !ok {
+				return nil, fmt.Errorf("XTDE0045: initial mode '%s' is not declared in the stylesheet", opts.InitialMode)
+			}
+			mode = m
+		}
+		nodes := []goxml.XMLNode{sourceDoc}
+		if opts.InitialMatchSelection != nil {
+			nodes = nodes[:0]
+			for _, item := range opts.InitialMatchSelection {
+				n, ok := item.(goxml.XMLNode)
+				if !ok {
+					return nil, fmt.Errorf("initial match selection: only nodes are supported, got %T", item)
+				}
+				nodes = append(nodes, n)
+			}
+		}
+		tc.CurrentMode = mode
+		if err := tc.ApplyTemplates(mode, nodes); err != nil {
 			return nil, err
 		}
 	}

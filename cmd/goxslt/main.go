@@ -17,13 +17,14 @@ import (
 var Version = "dev"
 
 func main() {
-	var sourcePath, xslPath, outputPath string
+	var sourcePath, xslPath, outputPath, initialMode string
 	var showVersion bool
 	op := optionparser.NewOptionParser()
 	op.Banner = "Usage: goxslt -s source.xml -t stylesheet.xsl [-o output.xml] [param=value ...]"
 	op.On("-s", "--source FILE", "Source XML file", &sourcePath)
 	op.On("-t", "--xsl FILE", "XSLT stylesheet file", &xslPath)
 	op.On("-o", "--output FILE", "Write output to FILE (default: stdout)", &outputPath)
+	op.On("-m", "--initial-mode MODE", "Apply templates to the source in MODE", &initialMode)
 	op.On("-v", "--version", "Print version and exit", &showVersion)
 	err := op.Parse()
 	if errors.Is(err, optionparser.ErrHelp) {
@@ -62,8 +63,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Check if the stylesheet has an xsl:initial-template.
+	// Check if the stylesheet has an xsl:initial-template. An explicit
+	// initial mode takes precedence.
 	_, hasInitialTemplate := ss.NamedTemplates["xsl:initial-template"]
+	if initialMode != "" {
+		hasInitialTemplate = false
+	}
 
 	if sourcePath == "" && !hasInitialTemplate {
 		fmt.Fprintln(os.Stderr, "Error: --source is required (no xsl:initial-template found)")
@@ -97,6 +102,7 @@ func main() {
 	if hasInitialTemplate {
 		opts.InitialTemplate = "xsl:initial-template"
 	}
+	opts.InitialMode = initialMode
 
 	transformResult, err := goxslt.TransformWithOptions(ss, sourceDoc, opts)
 	if err != nil {
