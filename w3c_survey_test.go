@@ -482,8 +482,8 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 	}
 
 	opts := TransformOptions{}
-	if tc.Test.InitialTemplate != nil {
-		opts.InitialTemplate = tc.Test.InitialTemplate.Name
+	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc); err != nil {
+		return surveyResult{Status: "FAIL", Error: "initial-mode: " + err.Error()}
 	}
 	if len(tc.Test.Params) > 0 {
 		opts.Parameters = make(map[string]goxpath.Sequence)

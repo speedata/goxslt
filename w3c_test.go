@@ -833,10 +833,40 @@ type w3cTest struct {
 	Stylesheets     []w3cStylesheet  `xml:"http://www.w3.org/2012/10/xslt-test-catalog stylesheet"`
 	Params          []w3cParam       `xml:"http://www.w3.org/2012/10/xslt-test-catalog param"`
 	InitialTemplate *w3cInitTemplate `xml:"http://www.w3.org/2012/10/xslt-test-catalog initial-template"`
+	InitialMode     *w3cInitMode     `xml:"http://www.w3.org/2012/10/xslt-test-catalog initial-mode"`
 }
 
 type w3cInitTemplate struct {
 	Name string `xml:"name,attr"`
+}
+
+type w3cInitMode struct {
+	Name   string `xml:"name,attr"`
+	Select string `xml:"select,attr"`
+}
+
+// w3cInitialOptions sets the initial template or the initial mode and match
+// selection of a test case in opts. The match selection is evaluated against
+// the source document.
+func w3cInitialOptions(opts *TransformOptions, test w3cTest, sourceDoc *goxml.XMLDocument) error {
+	if test.InitialTemplate != nil {
+		opts.InitialTemplate = test.InitialTemplate.Name
+	}
+	if im := test.InitialMode; im != nil {
+		opts.InitialMode = im.Name
+		if im.Select != "" {
+			np := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
+			seq, err := np.Evaluate(im.Select)
+			if err != nil {
+				return fmt.Errorf("evaluating initial-mode select=%q: %w", im.Select, err)
+			}
+			if seq == nil {
+				seq = goxpath.Sequence{}
+			}
+			opts.InitialMatchSelection = seq
+		}
+	}
+	return nil
 }
 
 type w3cParam struct {
@@ -1010,8 +1040,8 @@ func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironm
 
 	// Build transform options with parameters.
 	opts := TransformOptions{}
-	if tc.Test.InitialTemplate != nil {
-		opts.InitialTemplate = tc.Test.InitialTemplate.Name
+	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc); err != nil {
+		t.Fatal(err)
 	}
 	if len(tc.Test.Params) > 0 {
 		opts.Parameters = make(map[string]goxpath.Sequence)
