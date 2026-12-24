@@ -445,7 +445,8 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 		}
 	}()
 
-	expectError := w3cExpectsError(tc.Result)
+	acceptError := w3cAcceptsError(tc.Result)
+	requireError := w3cRequiresError(tc.Result)
 
 	sourceXML, err := w3cResolveSource(tc, envMap, baseDir)
 	if err != nil {
@@ -454,7 +455,7 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 
 	sourceDoc, err := goxml.Parse(strings.NewReader(sourceXML))
 	if err != nil {
-		if expectError {
+		if acceptError {
 			return surveyResult{Status: "PASS"}
 		}
 		return surveyResult{Status: "FAIL", Error: "source parse: " + err.Error()}
@@ -474,7 +475,7 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 
 	ss, err := CompileFile(xsltPath)
 	if err != nil {
-		if expectError {
+		if acceptError {
 			return surveyResult{Status: "PASS"}
 		}
 		return surveyResult{Status: "FAIL", Error: "compile: " + err.Error()}
@@ -498,13 +499,13 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 
 	resultDoc, err := TransformWithOptions(ss, sourceDoc, opts)
 	if err != nil {
-		if expectError {
+		if acceptError {
 			return surveyResult{Status: "PASS"}
 		}
 		return surveyResult{Status: "FAIL", Error: "transform: " + err.Error()}
 	}
 
-	if expectError {
+	if requireError {
 		return surveyResult{Status: "FAIL", Error: "expected error but succeeded"}
 	}
 
