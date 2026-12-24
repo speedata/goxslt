@@ -675,7 +675,7 @@ var w3cTestSets = map[string]w3cTestSetConfig{
 			"mode-0401", "mode-0501", "mode-0601", "mode-0701",
 			"mode-0801a", "mode-0801c", "mode-0802", "mode-0803", "mode-0804", "mode-0805",
 			"mode-1001",
-			"mode-1202",
+			"mode-1108", "mode-1202",
 			"mode-1405", "mode-1406", "mode-1407", "mode-1408", "mode-1409", "mode-1410",
 			"mode-1423", "mode-1424", "mode-1444",
 			"mode-1509", "mode-1515", "mode-1516",

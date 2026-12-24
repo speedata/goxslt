@@ -695,7 +695,7 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 				cc.allModeRules = append(cc.allModeRules, allModeRule{pattern, body, cc.precedence, priority, cc.seq})
 				continue
 			}
-			if mn == "" || mn == "#default" {
+			if mn == "" || mn == "#default" || mn == "#unnamed" {
 				addToMode(cc.ss.DefaultMode)
 			} else {
 				mode, ok := cc.ss.Modes[mn]

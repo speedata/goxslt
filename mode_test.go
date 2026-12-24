@@ -262,3 +262,12 @@ func TestApplyTemplatesModes(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+func TestTemplateModeUnnamed(t *testing.T) {
+	got := runXSLT(t, `<doc/>`, `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/" mode="a #unnamed"><ok/></xsl:template>
+</xsl:stylesheet>`)
+	if !strings.Contains(got, "<ok />") {
+		t.Errorf("got %s, want <ok />", got)
+	}
+}
