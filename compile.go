@@ -54,6 +54,19 @@ type allModeRule struct {
 	seq        int
 }
 
+// addAllModeRules adds the templates with mode="#all" seen so far to mode.
+func (cc *compileContext) addAllModeRules(mode *Mode) {
+	for _, r := range cc.allModeRules {
+		if up, ok := r.pattern.(*UnionPattern); ok {
+			for i, sub := range up.Patterns {
+				mode.AddRule(sub, r.body, r.precedence, sub.DefaultPriority(), r.seq, i)
+			}
+		} else {
+			mode.AddRule(r.pattern, r.body, r.precedence, r.priority, r.seq, 0)
+		}
+	}
+}
+
 type compileContext struct {
 	ss           *Stylesheet
 	seq          int
@@ -89,6 +102,8 @@ func Compile(xsltDoc *goxml.XMLDocument) (*Stylesheet, error) {
 		return nil, err
 	}
 
+	ss.UndeclaredMode = NewMode("", &TextOnlyCopyRuleSet{})
+	cc.addAllModeRules(ss.UndeclaredMode)
 	finalizeStylesheet(ss)
 
 	return ss, nil
@@ -98,6 +113,7 @@ func Compile(xsltDoc *goxml.XMLDocument) (*Stylesheet, error) {
 // declarations by dependency order.
 func finalizeStylesheet(ss *Stylesheet) {
 	ss.DefaultMode.ComputeRankings()
+	ss.UndeclaredMode.ComputeRankings()
 	for _, m := range ss.Modes {
 		m.ComputeRankings()
 	}
@@ -245,6 +261,8 @@ func CompileFile(xsltPath string) (*Stylesheet, error) {
 		return nil, err
 	}
 
+	ss.UndeclaredMode = NewMode("", &TextOnlyCopyRuleSet{})
+	cc.addAllModeRules(ss.UndeclaredMode)
 	finalizeStylesheet(ss)
 
 	ss.BasePath = filepath.Dir(absPath)
@@ -485,6 +503,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				} else {
 					m := NewMode(name, builtIn)
 					cc.ss.Modes[name] = m
+					cc.addAllModeRules(m)
 				}
 			}
 		}
@@ -586,6 +605,7 @@ type FunctionDef struct {
 type Stylesheet struct {
 	DefaultMode      *Mode
 	Modes            map[string]*Mode
+	UndeclaredMode   *Mode // templates with mode="#all", for modes no template or xsl:mode names
 	Output           OutputProperties
 	NamedTemplates   map[string]*TemplateBody
 	Functions        map[string]*FunctionDef // key = "namespace localname"
@@ -682,16 +702,7 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 				if !ok {
 					mode = NewMode(mn, &TextOnlyCopyRuleSet{})
 					cc.ss.Modes[mn] = mode
-					// Add any previously seen #all templates to this new mode.
-					for _, r := range cc.allModeRules {
-						if up, ok := r.pattern.(*UnionPattern); ok {
-							for i, sub := range up.Patterns {
-								mode.AddRule(sub, r.body, r.precedence, sub.DefaultPriority(), r.seq, i)
-							}
-						} else {
-							mode.AddRule(r.pattern, r.body, r.precedence, r.priority, r.seq, 0)
-						}
-					}
+					cc.addAllModeRules(mode)
 				}
 				addToMode(mode)
 			}

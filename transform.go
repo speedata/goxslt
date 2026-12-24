@@ -729,10 +729,19 @@ func (instr *XSLValueOf) Execute(ctx *TransformContext) error {
 }
 
 func (instr *XSLApplyTemplates) Execute(ctx *TransformContext) error {
-	mode := ctx.CurrentMode
-	if instr.Mode != "" {
+	// Without a mode attribute the default mode applies, not the current one.
+	mode := ctx.DefaultMode
+	switch instr.Mode {
+	case "", "#default", "#unnamed":
+	case "#current":
+		mode = ctx.CurrentMode
+	default:
 		if m, ok := ctx.Modes[instr.Mode]; ok {
 			mode = m
+		} else {
+			// A mode no template names: only mode="#all" templates and
+			// the built-in rules apply.
+			mode = ctx.Stylesheet.UndeclaredMode
 		}
 	}
 

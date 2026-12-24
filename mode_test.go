@@ -237,3 +237,28 @@ func TestPredicatePattern(t *testing.T) {
 		t.Error("should not match <book lang='de'>")
 	}
 }
+
+// TestApplyTemplatesModes checks that apply-templates without a mode uses
+// the default mode, #current the current one, and a mode no template names
+// only the mode="#all" templates.
+func TestApplyTemplatesModes(t *testing.T) {
+	xslt := `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/">
+    <out><xsl:apply-templates select="doc" mode="m"/></out>
+  </xsl:template>
+  <xsl:template match="doc" mode="m">
+    <m>
+      <xsl:apply-templates select="item"/>
+      <xsl:apply-templates select="item" mode="#current"/>
+      <xsl:apply-templates select="item" mode="unused"/>
+    </m>
+  </xsl:template>
+  <xsl:template match="item"><d/></xsl:template>
+  <xsl:template match="item" mode="m"><c/></xsl:template>
+  <xsl:template match="item" mode="#all" priority="-1"><all/></xsl:template>
+</xsl:stylesheet>`
+	got := runXSLT(t, `<doc><item/></doc>`, xslt)
+	if want := "<out><m><d /><c /><all /></m></out>"; !strings.Contains(got, want) {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
