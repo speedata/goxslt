@@ -799,6 +799,7 @@ var w3cTestSets = map[string]w3cTestSetConfig{
 
 type w3cTestSet struct {
 	XMLName      xml.Name         `xml:"http://www.w3.org/2012/10/xslt-test-catalog test-set"`
+	Dependencies *w3cDependencies `xml:"http://www.w3.org/2012/10/xslt-test-catalog dependencies"`
 	Environments []w3cEnvironment `xml:"http://www.w3.org/2012/10/xslt-test-catalog environment"`
 	TestCases    []w3cTestCase    `xml:"http://www.w3.org/2012/10/xslt-test-catalog test-case"`
 }
@@ -820,10 +821,11 @@ type w3cContent struct {
 }
 
 type w3cTestCase struct {
-	Name        string    `xml:"name,attr"`
-	Environment w3cEnvRef `xml:"http://www.w3.org/2012/10/xslt-test-catalog environment"`
-	Test        w3cTest   `xml:"http://www.w3.org/2012/10/xslt-test-catalog test"`
-	Result      w3cResult `xml:"http://www.w3.org/2012/10/xslt-test-catalog result"`
+	Name         string           `xml:"name,attr"`
+	Dependencies *w3cDependencies `xml:"http://www.w3.org/2012/10/xslt-test-catalog dependencies"`
+	Environment  w3cEnvRef        `xml:"http://www.w3.org/2012/10/xslt-test-catalog environment"`
+	Test         w3cTest          `xml:"http://www.w3.org/2012/10/xslt-test-catalog test"`
+	Result       w3cResult        `xml:"http://www.w3.org/2012/10/xslt-test-catalog result"`
 }
 
 type w3cEnvRef struct {
@@ -922,7 +924,7 @@ func runW3CTestSet(t *testing.T, config w3cTestSetConfig) {
 	}
 
 	var ts w3cTestSet
-	if err := xml.Unmarshal(data, &ts); err != nil {
+	if err := w3cDecodeCatalog(data, &ts); err != nil {
 		t.Fatal(err)
 	}
 
@@ -943,6 +945,11 @@ func runW3CTestSet(t *testing.T, config w3cTestSetConfig) {
 			continue
 		}
 		t.Run(tc.Name, func(t *testing.T) {
+			// A whitelisted test that needs a feature goxslt does not
+			// claim (see w3c_deps_test.go) passes only by accident.
+			if reason := w3cNotApplicable(ts.Dependencies, tc.Dependencies); reason != "" {
+				t.Skip("not applicable: " + reason)
+			}
 			runW3CTestCase(t, tc, envMap, testSetDir)
 		})
 	}

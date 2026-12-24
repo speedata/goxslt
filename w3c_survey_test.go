@@ -2,7 +2,6 @@ package goxslt
 
 import (
 	"encoding/json"
-	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,9 +16,18 @@ import (
 	"github.com/speedata/goxpath"
 )
 
+// w3cBaselineFile lists every W3C test case that passed in the last survey
+// run with W3C_UPDATE_BASELINE=1, one "category/set/test-case" per line.
+const w3cBaselineFile = "testdata/w3c_baseline.txt"
+
 // TestW3CSurvey runs ALL test cases from ALL test sets using subprocess isolation
 // and produces a comprehensive report. Skipped by default (takes ~90s).
-// Run with: go test -v -run TestW3CSurvey -timeout 3600s ./...
+// Run with: W3C_SURVEY=1 go test -v -run 'TestW3CSurvey$' -timeout 3600s ./...
+//
+// Test cases whose catalog dependencies goxslt does not meet (see
+// w3c_deps_test.go) are reported as N/A and not run. The survey compares the
+// passing tests with testdata/w3c_baseline.txt and fails on regressions; set
+// W3C_UPDATE_BASELINE=1 to rewrite the baseline instead.
 func TestW3CSurvey(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping W3C survey in short mode")
@@ -32,13 +40,12 @@ func TestW3CSurvey(t *testing.T) {
 	}
 
 	// Compile test binary once for reuse.
-	testBinary := filepath.Join(os.TempDir(), "goxslt_survey.test")
+	testBinary := filepath.Join(t.TempDir(), "goxslt_survey.test")
 	buildCmd := exec.Command("go", "test", "-c", "-o", testBinary)
 	buildCmd.Dir = "."
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("compiling test binary: %v\n%s", err, out)
 	}
-	defer os.Remove(testBinary)
 
 	// Find all test-set XML files.
 	testSetFiles, err := filepath.Glob(filepath.Join(w3cTestSuiteDir, "tests", "*", "*", "_*-test-set.xml"))
@@ -46,167 +53,191 @@ func TestW3CSurvey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	type setStats struct {
-		Category string
-		SetName  string
-		Total    int
-		Pass     int
-		Fail     int
-		Panic    int
-		Skip     int
-		Errors   map[string]int
-	}
-
-	var allStats []setStats
-
+	var allStats []surveySetStats
 	for _, tsFile := range testSetFiles {
-		rel, _ := filepath.Rel(filepath.Join(w3cTestSuiteDir, "tests"), tsFile)
-		parts := strings.Split(rel, string(filepath.Separator))
-		category, setName := "", ""
-		if len(parts) >= 2 {
-			category = parts[0]
-			setName = parts[1]
+		stats, err := runSurveySet(testBinary, tsFile)
+		if err != nil {
+			t.Errorf("%s: %v", tsFile, err)
 		}
-
-		// Subprocess timeout: scale with the number of test cases in the set.
-		// Each test gets a 5s per-test timeout in runSurveyTestCaseWithTimeout,
-		// plus typical overhead. We allow ~1s/test plus 30s headroom, capped
-		// at 15 minutes so a single pathological set can't stall the survey.
-		subprocessTimeout := "30s"
-		if data, rerr := os.ReadFile(tsFile); rerr == nil {
-			var ts w3cTestSet
-			if xml.Unmarshal(data, &ts) == nil {
-				n := len(ts.TestCases)
-				secs := max(min(n+30, 900), 30)
-				subprocessTimeout = fmt.Sprintf("%ds", secs)
-			}
-		}
-
-		// Run this test set using the pre-compiled test binary.
-		cmd := exec.Command(testBinary, "-test.v", "-test.run", "TestW3CSurveyOneSet", "-test.timeout", subprocessTimeout)
-		cmd.Env = append(os.Environ(), "W3C_SURVEY_SET_FILE="+tsFile)
-		cmd.Dir = "."
-		output, _ := cmd.CombinedOutput()
-
-		// Parse the JSON results line from the output.
-		stats := setStats{
-			Category: category,
-			SetName:  setName,
-			Errors:   make(map[string]int),
-		}
-
-		for line := range strings.SplitSeq(string(output), "\n") {
-			if jsonData, ok := strings.CutPrefix(line, "SURVEY_RESULT:"); ok {
-				var result struct {
-					Total  int            `json:"total"`
-					Pass   int            `json:"pass"`
-					Fail   int            `json:"fail"`
-					Panic  int            `json:"panic"`
-					Skip   int            `json:"skip"`
-					Errors map[string]int `json:"errors"`
-				}
-				if err := json.Unmarshal([]byte(jsonData), &result); err == nil {
-					stats.Total = result.Total
-					stats.Pass = result.Pass
-					stats.Fail = result.Fail
-					stats.Panic = result.Panic
-					stats.Skip = result.Skip
-					stats.Errors = result.Errors
-				}
-			}
-		}
-
-		// If we got no results (crash/timeout), count total from XML.
-		if stats.Total == 0 {
-			data, err := os.ReadFile(tsFile)
-			if err == nil {
-				var ts w3cTestSet
-				if xml.Unmarshal(data, &ts) == nil {
-					stats.Total = len(ts.TestCases)
-					stats.Panic = stats.Total
-					stats.Errors["process crash/timeout"] = stats.Total
-				}
-			}
-		}
-
 		allStats = append(allStats, stats)
-		fmt.Printf("  %-10s %-30s pass=%d fail=%d panic=%d skip=%d total=%d\n",
-			category, setName, stats.Pass, stats.Fail, stats.Panic, stats.Skip, stats.Total)
+		fmt.Printf("  %-10s %-40s pass=%d fail=%d panic=%d skip=%d n/a=%d total=%d\n",
+			stats.Category, stats.Name, stats.Pass, stats.Fail, stats.Panic, stats.Skip, stats.NA, stats.Total)
 	}
 
+	printSurveyReport(allStats)
+	compareSurveyBaseline(t, testBinary, allStats)
+}
+
+// surveySetStats holds the outcome of one test-set file.
+type surveySetStats struct {
+	File     string // path of the test-set file
+	Category string // e.g. "insn"
+	Dir      string // test-set directory below the category, e.g. "copy"
+	Name     string // test-set file name without "_" and "-test-set.xml"
+	Cases    []string
+
+	surveySetResult
+}
+
+// surveySetResult is what a TestW3CSurveyOneSet subprocess reports, as JSON
+// on a line starting with "SURVEY_RESULT:".
+type surveySetResult struct {
+	Total     int            `json:"total"`
+	Pass      int            `json:"pass"`
+	Fail      int            `json:"fail"`
+	Panic     int            `json:"panic"`
+	Skip      int            `json:"skip"`
+	NA        int            `json:"na"`
+	Errors    map[string]int `json:"errors"`
+	NAReasons map[string]int `json:"naReasons"`
+	Passed    []string       `json:"passed"`
+}
+
+// key returns the baseline key of a test case in this set.
+func (s surveySetStats) key(testCase string) string {
+	return s.Category + "/" + s.Dir + "/" + testCase
+}
+
+// runSurveySet runs one test-set file in a subprocess of testBinary. An error
+// means the catalog could not be read, so the set's tests went uncounted.
+func runSurveySet(testBinary, tsFile string) (surveySetStats, error) {
+	rel, _ := filepath.Rel(filepath.Join(w3cTestSuiteDir, "tests"), tsFile)
+	parts := strings.Split(rel, string(filepath.Separator))
+	stats := surveySetStats{File: tsFile}
+	if len(parts) >= 2 {
+		stats.Category, stats.Dir = parts[0], parts[1]
+	}
+	stats.Name = strings.TrimSuffix(strings.TrimPrefix(filepath.Base(tsFile), "_"), "-test-set.xml")
+	stats.Errors = map[string]int{}
+	stats.NAReasons = map[string]int{}
+
+	data, err := os.ReadFile(tsFile)
+	if err != nil {
+		return stats, err
+	}
+	var ts w3cTestSet
+	if err := w3cDecodeCatalog(data, &ts); err != nil {
+		return stats, fmt.Errorf("reading catalog: %w", err)
+	}
+	for _, tc := range ts.TestCases {
+		stats.Cases = append(stats.Cases, tc.Name)
+	}
+
+	// Subprocess timeout: scale with the number of test cases in the set.
+	// Each test gets a 5s per-test timeout in runSurveyTestCaseWithTimeout,
+	// plus typical overhead. We allow ~1s/test plus 30s headroom, capped
+	// at 15 minutes so a single pathological set can't stall the survey.
+	secs := max(min(len(ts.TestCases)+30, 900), 30)
+
+	cmd := exec.Command(testBinary, "-test.v", "-test.run", "TestW3CSurveyOneSet",
+		"-test.timeout", fmt.Sprintf("%ds", secs))
+	// A fixed zone keeps tests that serialise the current date and time from
+	// passing on one machine and failing on another.
+	cmd.Env = append(os.Environ(), "W3C_SURVEY_SET_FILE="+tsFile, "TZ=UTC")
+	cmd.Dir = "."
+	output, _ := cmd.CombinedOutput()
+
+	for line := range strings.SplitSeq(string(output), "\n") {
+		if jsonData, ok := strings.CutPrefix(line, "SURVEY_RESULT:"); ok {
+			var result surveySetResult
+			if err := json.Unmarshal([]byte(jsonData), &result); err == nil {
+				stats.surveySetResult = result
+				return stats, nil
+			}
+		}
+	}
+
+	// No result: the subprocess crashed or timed out. Count the applicable
+	// tests as panics.
+	stats.Total = len(ts.TestCases)
+	for _, tc := range ts.TestCases {
+		if reason := w3cNotApplicable(ts.Dependencies, tc.Dependencies); reason != "" {
+			stats.NA++
+			stats.NAReasons[reason]++
+		}
+	}
+	stats.Panic = stats.Total - stats.NA
+	stats.Errors["process crash/timeout"] = stats.Panic
+	return stats, nil
+}
+
+func printSurveyReport(allStats []surveySetStats) {
 	// Sort by category, then set name.
 	sort.Slice(allStats, func(i, j int) bool {
 		if allStats[i].Category != allStats[j].Category {
 			return allStats[i].Category < allStats[j].Category
 		}
-		return allStats[i].SetName < allStats[j].SetName
+		return allStats[i].Name < allStats[j].Name
 	})
 
-	// Print summary.
-	totalAll, passAll, failAll, panicAll, skipAll := 0, 0, 0, 0, 0
+	var sum surveySetResult
 	fmt.Println("\n=== W3C XSLT 3.0 TEST SURVEY ===")
 	fmt.Println()
-	fmt.Printf("%-10s %-30s %6s %6s %6s %6s %6s\n", "Category", "Test Set", "Total", "Pass", "Fail", "Panic", "Skip")
-	fmt.Println(strings.Repeat("-", 80))
-
+	fmt.Printf("%-10s %-40s %6s %6s %6s %6s %6s %6s\n", "Category", "Test Set", "Total", "Pass", "Fail", "Panic", "Skip", "N/A")
+	fmt.Println(strings.Repeat("-", 96))
 	for _, s := range allStats {
-		fmt.Printf("%-10s %-30s %6d %6d %6d %6d %6d\n",
-			s.Category, s.SetName, s.Total, s.Pass, s.Fail, s.Panic, s.Skip)
-		totalAll += s.Total
-		passAll += s.Pass
-		failAll += s.Fail
-		panicAll += s.Panic
-		skipAll += s.Skip
+		fmt.Printf("%-10s %-40s %6d %6d %6d %6d %6d %6d\n",
+			s.Category, s.Name, s.Total, s.Pass, s.Fail, s.Panic, s.Skip, s.NA)
+		sum.Total += s.Total
+		sum.Pass += s.Pass
+		sum.Fail += s.Fail
+		sum.Panic += s.Panic
+		sum.Skip += s.Skip
+		sum.NA += s.NA
+	}
+	fmt.Println(strings.Repeat("-", 96))
+	fmt.Printf("%-10s %-40s %6d %6d %6d %6d %6d %6d\n",
+		"", "TOTAL", sum.Total, sum.Pass, sum.Fail, sum.Panic, sum.Skip, sum.NA)
+	if sum.Total > 0 {
+		fmt.Printf("\nPass rate: %.1f%% (%d/%d)\n", float64(sum.Pass)/float64(sum.Total)*100, sum.Pass, sum.Total)
+	}
+	if applicable := sum.Total - sum.NA; applicable > 0 {
+		fmt.Printf("Pass rate of applicable tests: %.1f%% (%d/%d)\n", float64(sum.Pass)/float64(applicable)*100, sum.Pass, applicable)
 	}
 
-	fmt.Println(strings.Repeat("-", 80))
-	fmt.Printf("%-10s %-30s %6d %6d %6d %6d %6d\n",
-		"", "TOTAL", totalAll, passAll, failAll, panicAll, skipAll)
-	if totalAll > 0 {
-		fmt.Printf("\nPass rate: %.1f%% (%d/%d)\n", float64(passAll)/float64(totalAll)*100, passAll, totalAll)
-	}
-
-	// Top error categories.
-	errorTotals := make(map[string]int)
-	for _, s := range allStats {
-		for errCat, count := range s.Errors {
-			errorTotals[errCat] += count
+	printCounts := func(title string, counts func(surveySetStats) map[string]int, limit int) {
+		totals := make(map[string]int)
+		for _, s := range allStats {
+			for k, n := range counts(s) {
+				totals[k] += n
+			}
+		}
+		keys := make([]string, 0, len(totals))
+		for k := range totals {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if totals[keys[i]] != totals[keys[j]] {
+				return totals[keys[i]] > totals[keys[j]]
+			}
+			return keys[i] < keys[j]
+		})
+		fmt.Printf("\n=== %s ===\n", title)
+		for i, k := range keys {
+			if i >= limit {
+				break
+			}
+			fmt.Printf("  %5d  %s\n", totals[k], k)
 		}
 	}
-
-	type errEntry struct {
-		Cat   string
-		Count int
-	}
-	var errList []errEntry
-	for cat, count := range errorTotals {
-		errList = append(errList, errEntry{cat, count})
-	}
-	sort.Slice(errList, func(i, j int) bool { return errList[i].Count > errList[j].Count })
-
-	fmt.Println("\n=== TOP ERROR CATEGORIES ===")
-	for i, e := range errList {
-		if i >= 40 {
-			break
-		}
-		fmt.Printf("  %4d  %s\n", e.Count, e.Cat)
-	}
+	printCounts("NOT APPLICABLE (first unmet dependency)", func(s surveySetStats) map[string]int { return s.NAReasons }, 40)
+	printCounts("TOP ERROR CATEGORIES", func(s surveySetStats) map[string]int { return s.Errors }, 40)
 
 	// Sets with most progress.
 	fmt.Println("\n=== SETS SORTED BY PASS COUNT ===")
 	sort.Slice(allStats, func(i, j int) bool { return allStats[i].Pass > allStats[j].Pass })
 	for _, s := range allStats {
 		if s.Pass > 0 {
-			fmt.Printf("  %s/%s: %d pass, %d fail, %d panic, %d skip (of %d)\n",
-				s.Category, s.SetName, s.Pass, s.Fail, s.Panic, s.Skip, s.Total)
+			fmt.Printf("  %s/%s: %d pass, %d fail, %d panic, %d skip, %d n/a (of %d)\n",
+				s.Category, s.Name, s.Pass, s.Fail, s.Panic, s.Skip, s.NA, s.Total)
 		}
 	}
 
-	// Sets with 0 pass.
+	// Sets with 0 pass among their applicable tests.
 	fmt.Println("\n=== SETS WITH 0 PASS ===")
-	sort.Slice(allStats, func(i, j int) bool { return allStats[i].Total > allStats[j].Total })
+	sort.Slice(allStats, func(i, j int) bool { return allStats[i].Total-allStats[i].NA > allStats[j].Total-allStats[j].NA })
 	for _, s := range allStats {
-		if s.Pass == 0 && s.Total > 0 {
+		if s.Pass == 0 && s.Total > s.NA {
 			topErr := ""
 			maxCount := 0
 			for cat, count := range s.Errors {
@@ -215,8 +246,109 @@ func TestW3CSurvey(t *testing.T) {
 					topErr = cat
 				}
 			}
-			fmt.Printf("  %s/%s: %d tests, top error: %s (%d)\n",
-				s.Category, s.SetName, s.Total, topErr, maxCount)
+			fmt.Printf("  %s/%s: %d applicable tests, top error: %s (%d)\n",
+				s.Category, s.Name, s.Total-s.NA, topErr, maxCount)
+		}
+	}
+}
+
+// compareSurveyBaseline checks the survey's passing tests against
+// w3cBaselineFile, or rewrites it when W3C_UPDATE_BASELINE is set. Sets with
+// regressions are run once more before they count: the 5s per-test timeout
+// lets a test or two fail under load.
+func compareSurveyBaseline(t *testing.T, testBinary string, allStats []surveySetStats) {
+	t.Helper()
+	passed := make(map[string]bool)
+	setOf := make(map[string]int) // test key → index into allStats
+	for i, s := range allStats {
+		for _, name := range s.Cases {
+			setOf[s.key(name)] = i
+		}
+		for _, name := range s.Passed {
+			passed[s.key(name)] = true
+		}
+	}
+
+	if os.Getenv("W3C_UPDATE_BASELINE") != "" {
+		names := make([]string, 0, len(passed))
+		for name := range passed {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		if err := os.WriteFile(w3cBaselineFile, []byte(strings.Join(names, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("Baseline updated: %d passing tests written to %s", len(names), w3cBaselineFile)
+		return
+	}
+
+	data, err := os.ReadFile(w3cBaselineFile)
+	if err != nil {
+		t.Logf("No baseline file found (%s) — run with W3C_UPDATE_BASELINE=1 to create", w3cBaselineFile)
+		return
+	}
+	baseline := make(map[string]bool)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			baseline[line] = true
+		}
+	}
+
+	regressedSets := make(map[int]bool)
+	var unknown []string
+	for name := range baseline {
+		if passed[name] {
+			continue
+		}
+		if i, ok := setOf[name]; ok {
+			regressedSets[i] = true
+		} else {
+			unknown = append(unknown, name)
+		}
+	}
+	for i := range regressedSets {
+		again, err := runSurveySet(testBinary, allStats[i].File)
+		if err != nil {
+			continue
+		}
+		for _, name := range again.Passed {
+			if !passed[again.key(name)] {
+				passed[again.key(name)] = true
+				t.Logf("passed on second run: %s", again.key(name))
+			}
+		}
+	}
+
+	var regressions, improvements []string
+	for name := range baseline {
+		if !passed[name] {
+			regressions = append(regressions, name)
+		}
+	}
+	for name := range passed {
+		if !baseline[name] {
+			improvements = append(improvements, name)
+		}
+	}
+	sort.Strings(regressions)
+	sort.Strings(improvements)
+
+	if len(improvements) > 0 {
+		t.Logf("%d new passing tests (update baseline with W3C_UPDATE_BASELINE=1)", len(improvements))
+		if len(improvements) <= 50 {
+			for _, name := range improvements {
+				t.Logf("  + %s", name)
+			}
+		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		t.Logf("%d baseline entries name no test in the suite (moved or renamed?), e.g. %s", len(unknown), unknown[0])
+	}
+	if len(regressions) > 0 {
+		t.Errorf("%d regressions against %s:", len(regressions), w3cBaselineFile)
+		for _, name := range regressions {
+			t.Errorf("  - %s", name)
 		}
 	}
 }
@@ -235,7 +367,7 @@ func TestW3CSurveyOneSet(t *testing.T) {
 	}
 
 	var ts w3cTestSet
-	if err := xml.Unmarshal(data, &ts); err != nil {
+	if err := w3cDecodeCatalog(data, &ts); err != nil {
 		t.Fatal(err)
 	}
 
@@ -246,43 +378,43 @@ func TestW3CSurveyOneSet(t *testing.T) {
 		envMap[ts.Environments[i].Name] = &ts.Environments[i]
 	}
 
-	total, pass, fail, panicCount, skip := 0, 0, 0, 0, 0
-	errors := make(map[string]int)
+	result := surveySetResult{
+		Errors:    make(map[string]int),
+		NAReasons: make(map[string]int),
+		Passed:    []string{},
+	}
 	// With W3C_SURVEY_DETAIL=1, additionally print one DETAIL:STATUS:name
 	// line per test case to see which individual tests pass or fail.
 	detail := os.Getenv("W3C_SURVEY_DETAIL") != ""
 
 	for _, tc := range ts.TestCases {
-		total++
-		result := runSurveyTestCaseWithTimeout(tc, envMap, testSetDir, 5*time.Second)
-		if detail {
-			fmt.Printf("DETAIL:%s:%s\n", result.Status, tc.Name)
+		result.Total++
+		if reason := w3cNotApplicable(ts.Dependencies, tc.Dependencies); reason != "" {
+			result.NA++
+			result.NAReasons[reason]++
+			if detail {
+				fmt.Printf("DETAIL:N/A:%s:%s\n", tc.Name, reason)
+			}
+			continue
 		}
-		switch result.Status {
+		res := runSurveyTestCaseWithTimeout(tc, envMap, testSetDir, 5*time.Second)
+		if detail {
+			fmt.Printf("DETAIL:%s:%s\n", res.Status, tc.Name)
+		}
+		switch res.Status {
 		case "PASS":
-			pass++
+			result.Pass++
+			result.Passed = append(result.Passed, tc.Name)
 		case "FAIL":
-			fail++
-			errCat := categorizeError(result.Error)
-			errors[errCat]++
+			result.Fail++
+			result.Errors[categorizeError(res.Error)]++
 		case "PANIC":
-			panicCount++
-			errCat := "PANIC: " + categorizeError(result.Error)
-			errors[errCat]++
+			result.Panic++
+			result.Errors["PANIC: "+categorizeError(res.Error)]++
 		case "SKIP":
-			skip++
+			result.Skip++
 		}
 	}
-
-	// Output result as JSON on a special line.
-	result := struct {
-		Total  int            `json:"total"`
-		Pass   int            `json:"pass"`
-		Fail   int            `json:"fail"`
-		Panic  int            `json:"panic"`
-		Skip   int            `json:"skip"`
-		Errors map[string]int `json:"errors"`
-	}{total, pass, fail, panicCount, skip, errors}
 
 	jsonData, _ := json.Marshal(result)
 	fmt.Printf("SURVEY_RESULT:%s\n", jsonData)
