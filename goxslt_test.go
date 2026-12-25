@@ -3016,3 +3016,20 @@ func TestSimpleContentSeparator(t *testing.T) {
 		}
 	}
 }
+
+// Adjacent atomic values in node content are separated by a single space
+// (§5.7.1), also across instructions and template calls, but not from text
+// nodes or elements.
+func TestAdjacentAtomicValuesInContent(t *testing.T) {
+	result := runXSLT(t, `<doc/>`,
+		`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xsl:template match="/">
+    <out><xsl:sequence select="1, 2"/><xsl:copy-of select="'a'"/><xsl:text>t</xsl:text><xsl:sequence select="'b'"/><x/><xsl:sequence select="'d'"/><xsl:call-template name="n"/></out>
+  </xsl:template>
+  <xsl:template name="n" as="xs:integer*"><xsl:sequence select="7, 8"/></xsl:template>
+</xsl:stylesheet>`)
+	if want := `>1 2 atb<x />d 7 8</out>`; !strings.Contains(result, want) {
+		t.Errorf("want %s in %s", want, result)
+	}
+}

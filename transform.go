@@ -274,6 +274,37 @@ type TransformContext struct {
 	CurrentRule        *Rule                             // currently executing template rule (for xsl:next-match)
 	globalVars         map[string]goxpath.Sequence       // values of global variables and params (for attribute sets)
 	simpleContent      *simpleContentSink                // non-nil while a simple content constructor collects its items
+	contentDocs        map[*goxml.XMLDocument]bool       // result documents: their content is node content (§5.7.1)
+	lastAtomic         map[goxml.Appender]atomicMark     // per node-content output: shape after its last atomic value
+}
+
+// atomicMark records the shape of an output right after an atomic value was
+// written to it. If the shape is unchanged when the next atomic value arrives,
+// nothing came in between and the two are adjacent.
+type atomicMark struct {
+	n       int // number of children
+	tailLen int // length of the last child, a text node
+}
+
+// outputShape returns the number of children of out and the length of its
+// last child if that is a text node (-1 otherwise).
+func outputShape(out goxml.Appender) (n, tailLen int) {
+	var children []goxml.XMLNode
+	switch o := out.(type) {
+	case *goxml.Element:
+		children = o.Children()
+	case *goxml.XMLDocument:
+		children = o.Children()
+	default:
+		return -1, -1
+	}
+	if len(children) == 0 {
+		return 0, -1
+	}
+	if cd, ok := children[len(children)-1].(goxml.CharData); ok {
+		return len(children), len(cd.Contents)
+	}
+	return len(children), -1
 }
 
 // simpleContentSink records which children of a simple content fragment are
@@ -285,14 +316,42 @@ type simpleContentSink struct {
 	atomic map[int]bool // child index → child is an atomic value
 }
 
-// appendAtomic writes an atomic value to the current output as text. Inside a
-// simple content constructor the value is marked as a separate item.
+// appendAtomic writes an atomic value to the current output as text. In the
+// content of an element or result document, adjacent atomic values are
+// separated by a single space (§5.7.1). Inside a simple content constructor
+// the value is marked as a separate item instead.
 func (ctx *TransformContext) appendAtomic(text string) {
 	out := ctx.output()
 	if sc := ctx.simpleContent; sc != nil && out == goxml.Appender(sc.doc) {
 		sc.atomic[len(sc.doc.Children())] = true
+	} else if ctx.isNodeContent(out) {
+		if m, ok := ctx.lastAtomic[out]; ok {
+			if n, tailLen := outputShape(out); n == m.n && tailLen == m.tailLen {
+				text = " " + text
+			}
+		}
+		out.Append(goxml.CharData{Contents: text})
+		if ctx.lastAtomic == nil {
+			ctx.lastAtomic = make(map[goxml.Appender]atomicMark)
+		}
+		var m atomicMark
+		m.n, m.tailLen = outputShape(out)
+		ctx.lastAtomic[out] = m
+		return
 	}
 	out.Append(goxml.CharData{Contents: text})
+}
+
+// isNodeContent reports whether out collects the content of a node, as opposed
+// to a temporary fragment that stands for a sequence.
+func (ctx *TransformContext) isNodeContent(out goxml.Appender) bool {
+	switch o := out.(type) {
+	case *goxml.Element:
+		return true
+	case *goxml.XMLDocument:
+		return ctx.contentDocs[o]
+	}
+	return false
 }
 
 // evalSimpleContent runs a sequence constructor and builds the string value of
@@ -389,6 +448,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		SourceDoc:          sourceDoc,
 		XPath:              xp,
 		OutputStack:        []goxml.Appender{resultDoc},
+		contentDocs:        map[*goxml.XMLDocument]bool{resultDoc: true},
 		Stylesheet:         ss,
 		MessageHandler:     opts.MessageHandler,
 		msgWriter:          opts.MessageWriter,
@@ -663,6 +723,9 @@ func (tc *TransformContext) pushOutput(a goxml.Appender) {
 
 // popOutput removes the top output target.
 func (tc *TransformContext) popOutput() {
+	if tc.lastAtomic != nil {
+		delete(tc.lastAtomic, tc.output())
+	}
 	tc.OutputStack = tc.OutputStack[:len(tc.OutputStack)-1]
 }
 
@@ -2010,6 +2073,7 @@ func (instr *XSLResultDocument) Execute(ctx *TransformContext) error {
 	}
 
 	secDoc := &goxml.XMLDocument{}
+	ctx.contentDocs[secDoc] = true
 	ctx.pushOutput(secDoc)
 	for _, child := range instr.Children {
 		if err := child.Execute(ctx); err != nil {
