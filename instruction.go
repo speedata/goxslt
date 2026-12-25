@@ -141,6 +141,7 @@ type XSLWithParam struct {
 	Name     string
 	Select   string
 	Children []Instruction
+	As       *SequenceType // optional type declaration (as attribute)
 }
 
 // XSLNextMatch finds the next matching template rule (lower priority/precedence)

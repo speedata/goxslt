@@ -813,58 +813,16 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		if err != nil {
 			return nil, err
 		}
-		var withParams []XSLWithParam
-		for _, child := range elt.Children() {
-			childElt, ok := child.(*goxml.Element)
-			if !ok {
-				continue
-			}
-			childNS := childElt.Namespaces[childElt.Prefix]
-			if childNS != xslNS || childElt.Name != "with-param" {
-				continue
-			}
-			pname := attrValue(childElt, "name")
-			if pname == "" {
-				return nil, fmt.Errorf("XSLT: xsl:with-param missing name attribute (line %d)", childElt.Line)
-			}
-			wpsel := attrValue(childElt, "select")
-			var children []Instruction
-			if wpsel == "" {
-				var err error
-				children, err = compileChildren(childElt, expandText, namespaces)
-				if err != nil {
-					return nil, err
-				}
-			}
-			withParams = append(withParams, XSLWithParam{Name: pname, Select: wpsel, Children: children})
+		withParams, err := compileWithParams(elt, expandText, namespaces)
+		if err != nil {
+			return nil, err
 		}
 		return &XSLApplyTemplates{Select: sel, Mode: mode, Sorts: sorts, WithParams: withParams}, nil
 
 	case "next-match", "apply-imports":
-		var withParams []XSLWithParam
-		for _, child := range elt.Children() {
-			childElt, ok := child.(*goxml.Element)
-			if !ok {
-				continue
-			}
-			childNS := childElt.Namespaces[childElt.Prefix]
-			if childNS != xslNS || childElt.Name != "with-param" {
-				continue
-			}
-			pname := attrValue(childElt, "name")
-			if pname == "" {
-				return nil, fmt.Errorf("XSLT: xsl:with-param missing name attribute (line %d)", childElt.Line)
-			}
-			wpsel := attrValue(childElt, "select")
-			var children []Instruction
-			if wpsel == "" {
-				var err error
-				children, err = compileChildren(childElt, expandText, namespaces)
-				if err != nil {
-					return nil, err
-				}
-			}
-			withParams = append(withParams, XSLWithParam{Name: pname, Select: wpsel, Children: children})
+		withParams, err := compileWithParams(elt, expandText, namespaces)
+		if err != nil {
+			return nil, err
 		}
 		if elt.Name == "next-match" {
 			return &XSLNextMatch{WithParams: withParams}, nil
@@ -1472,6 +1430,34 @@ func compileAttribute(elt *goxml.Element, expandText bool, namespaces map[string
 	return &XSLAttribute{Name: nameAVT, Namespace: nsAVT, Select: sel, Children: children, Separator: sepAVT}, nil
 }
 
+// compileWithParams compiles the xsl:with-param children of elt.
+func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[string]string) ([]XSLWithParam, error) {
+	var withParams []XSLWithParam
+	for _, child := range elt.Children() {
+		childElt, ok := child.(*goxml.Element)
+		if !ok || childElt.Namespaces[childElt.Prefix] != xslNS || childElt.Name != "with-param" {
+			continue
+		}
+		wp := XSLWithParam{Name: attrValue(childElt, "name"), Select: attrValue(childElt, "select")}
+		if wp.Name == "" {
+			return nil, fmt.Errorf("XSLT: xsl:with-param missing name attribute (line %d)", childElt.Line)
+		}
+		var err error
+		if wp.Select == "" {
+			if wp.Children, err = compileChildren(childElt, expandText, namespaces); err != nil {
+				return nil, err
+			}
+		}
+		if as := attrValue(childElt, "as"); as != "" {
+			if wp.As, err = parseSequenceType(as); err != nil {
+				return nil, fmt.Errorf("XSLT: xsl:with-param name='%s' as='%s': %w", wp.Name, as, err)
+			}
+		}
+		withParams = append(withParams, wp)
+	}
+	return withParams, nil
+}
+
 // compileCallTemplate compiles an xsl:call-template element.
 func compileCallTemplate(elt *goxml.Element, expandText bool, namespaces map[string]string) (*XSLCallTemplate, error) {
 	name := attrValue(elt, "name")
@@ -1479,30 +1465,9 @@ func compileCallTemplate(elt *goxml.Element, expandText bool, namespaces map[str
 		return nil, fmt.Errorf("XSLT: xsl:call-template missing name attribute (line %d)", elt.Line)
 	}
 
-	var withParams []XSLWithParam
-	for _, child := range elt.Children() {
-		childElt, ok := child.(*goxml.Element)
-		if !ok {
-			continue
-		}
-		childNS := childElt.Namespaces[childElt.Prefix]
-		if childNS != xslNS || childElt.Name != "with-param" {
-			continue
-		}
-		pname := attrValue(childElt, "name")
-		if pname == "" {
-			return nil, fmt.Errorf("XSLT: xsl:with-param missing name attribute (line %d)", childElt.Line)
-		}
-		sel := attrValue(childElt, "select")
-		var children []Instruction
-		if sel == "" {
-			var err error
-			children, err = compileChildren(childElt, expandText, namespaces)
-			if err != nil {
-				return nil, err
-			}
-		}
-		withParams = append(withParams, XSLWithParam{Name: pname, Select: sel, Children: children})
+	withParams, err := compileWithParams(elt, expandText, namespaces)
+	if err != nil {
+		return nil, err
 	}
 
 	return &XSLCallTemplate{Name: name, WithParams: withParams}, nil
@@ -1601,30 +1566,9 @@ func compileIterate(elt *goxml.Element, sel string, expandText bool, namespaces 
 
 // compileNextIteration compiles an xsl:next-iteration element.
 func compileNextIteration(elt *goxml.Element, expandText bool, namespaces map[string]string) (*XSLNextIteration, error) {
-	var withParams []XSLWithParam
-	for _, child := range elt.Children() {
-		childElt, ok := child.(*goxml.Element)
-		if !ok {
-			continue
-		}
-		childNS := childElt.Namespaces[childElt.Prefix]
-		if childNS != xslNS || childElt.Name != "with-param" {
-			continue
-		}
-		pname := attrValue(childElt, "name")
-		if pname == "" {
-			return nil, fmt.Errorf("XSLT: xsl:with-param missing name attribute (line %d)", childElt.Line)
-		}
-		sel := attrValue(childElt, "select")
-		var children []Instruction
-		if sel == "" {
-			var err error
-			children, err = compileChildren(childElt, expandText, namespaces)
-			if err != nil {
-				return nil, err
-			}
-		}
-		withParams = append(withParams, XSLWithParam{Name: pname, Select: sel, Children: children})
+	withParams, err := compileWithParams(elt, expandText, namespaces)
+	if err != nil {
+		return nil, err
 	}
 	return &XSLNextIteration{WithParams: withParams}, nil
 }

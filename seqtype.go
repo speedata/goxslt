@@ -193,6 +193,13 @@ func coerceSequence(st *SequenceType, seq goxpath.Sequence) (goxpath.Sequence, e
 }
 
 func coerceItem(typ ItemType, item any) (any, error) {
+	if doc, ok := item.(*goxml.XMLDocument); ok {
+		switch typ {
+		case ItemTypeInteger, ItemTypeDouble, ItemTypeBoolean:
+			// The function conversion rules atomize the node.
+			item = goxml.CharData{Contents: strings.TrimSpace(doc.Stringvalue())}
+		}
+	}
 	switch typ {
 	case ItemTypeItem:
 		return item, nil

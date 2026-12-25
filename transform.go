@@ -766,17 +766,9 @@ func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.X
 			newCtx := goxpath.CopyContext(origCtx)
 			tc.XPath.Ctx = newCtx
 
-			for _, p := range rule.Template.Params {
-				if val, ok := paramValues[p.Name]; ok {
-					tc.XPath.SetVariable(p.Name, val)
-				} else {
-					val, err := evalParamValue(tc, p.Select, p.Children)
-					if err != nil {
-						tc.XPath.Ctx = origCtx
-						return fmt.Errorf("xsl:param name='%s' default: %w", p.Name, err)
-					}
-					tc.XPath.SetVariable(p.Name, val)
-				}
+			if err := tc.bindParams(rule.Template.Params, paramValues); err != nil {
+				tc.XPath.Ctx = origCtx
+				return err
 			}
 
 			prevRule := tc.CurrentRule
@@ -798,39 +790,9 @@ func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.X
 // evalGlobalDecl binds a global parameter or variable.
 func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl, opts TransformOptions) error {
 	if !decl.IsParam {
-		v := decl.Var
-		if err := v.Execute(tc); err != nil {
-			return fmt.Errorf("xsl:variable name='%s': %w", v.Name, err)
-		}
-		return nil
+		return decl.Var.Execute(tc)
 	}
-	p := decl.Param
-	if opts.Parameters != nil {
-		if val, ok := opts.Parameters[p.Name]; ok {
-			if p.As != nil {
-				var coerceErr error
-				val, coerceErr = coerceSequence(p.As, val)
-				if coerceErr != nil {
-					return fmt.Errorf("xsl:param name='%s': %w", p.Name, coerceErr)
-				}
-			}
-			tc.XPath.SetVariable(p.Name, val)
-			return nil
-		}
-	}
-	// Use default value.
-	val, err := evalParamValue(tc, p.Select, p.Children)
-	if err != nil {
-		return fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
-	}
-	if p.As != nil {
-		val, err = coerceSequence(p.As, val)
-		if err != nil {
-			return fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
-		}
-	}
-	tc.XPath.SetVariable(p.Name, val)
-	return nil
+	return tc.bindParams([]TemplateParam{*decl.Param}, opts.Parameters)
 }
 
 // ExecuteTemplate executes a compiled template body.
@@ -998,21 +960,14 @@ func (instr *XSLApplyTemplates) Execute(ctx *TransformContext) error {
 	}
 
 	// Evaluate with-param values in the caller's context.
-	var paramValues map[string]goxpath.Sequence
-	if len(instr.WithParams) > 0 {
-		paramValues = make(map[string]goxpath.Sequence)
-		for _, wp := range instr.WithParams {
-			val, err := evalParamValue(ctx, wp.Select, wp.Children)
-			if err != nil {
-				return fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
-			}
-			paramValues[wp.Name] = val
-		}
+	paramValues, err := ctx.evalWithParams(instr.WithParams)
+	if err != nil {
+		return err
 	}
 
 	prevMode := ctx.CurrentMode
 	ctx.CurrentMode = mode
-	err := ctx.ApplyTemplatesWithParams(mode, nodes, paramValues)
+	err = ctx.ApplyTemplatesWithParams(mode, nodes, paramValues)
 	ctx.CurrentMode = prevMode
 	return err
 }
@@ -1035,16 +990,9 @@ func (instr *XSLNextMatch) Execute(ctx *TransformContext) error {
 	}
 
 	// Evaluate with-param values in the caller's context.
-	var paramValues map[string]goxpath.Sequence
-	if len(instr.WithParams) > 0 {
-		paramValues = make(map[string]goxpath.Sequence)
-		for _, wp := range instr.WithParams {
-			val, err := evalParamValue(ctx, wp.Select, wp.Children)
-			if err != nil {
-				return fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
-			}
-			paramValues[wp.Name] = val
-		}
+	paramValues, err := ctx.evalWithParams(instr.WithParams)
+	if err != nil {
+		return err
 	}
 
 	// Create isolated variable scope.
@@ -1052,17 +1000,9 @@ func (instr *XSLNextMatch) Execute(ctx *TransformContext) error {
 	newCtx := goxpath.CopyContext(origCtx)
 	ctx.XPath.Ctx = newCtx
 
-	for _, p := range nextRule.Template.Params {
-		if val, ok := paramValues[p.Name]; ok {
-			ctx.XPath.SetVariable(p.Name, val)
-		} else {
-			val, err := evalParamValue(ctx, p.Select, p.Children)
-			if err != nil {
-				ctx.XPath.Ctx = origCtx
-				return fmt.Errorf("xsl:param name='%s' default: %w", p.Name, err)
-			}
-			ctx.XPath.SetVariable(p.Name, val)
-		}
+	if err := ctx.bindParams(nextRule.Template.Params, paramValues); err != nil {
+		ctx.XPath.Ctx = origCtx
+		return err
 	}
 
 	prevRule := ctx.CurrentRule
@@ -1099,33 +1039,18 @@ func (instr *XSLApplyImports) Execute(ctx *TransformContext) error {
 		return nil
 	}
 
-	var paramValues map[string]goxpath.Sequence
-	if len(instr.WithParams) > 0 {
-		paramValues = make(map[string]goxpath.Sequence)
-		for _, wp := range instr.WithParams {
-			val, err := evalParamValue(ctx, wp.Select, wp.Children)
-			if err != nil {
-				return fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
-			}
-			paramValues[wp.Name] = val
-		}
+	paramValues, err := ctx.evalWithParams(instr.WithParams)
+	if err != nil {
+		return err
 	}
 
 	origCtx := ctx.XPath.Ctx
 	newCtx := goxpath.CopyContext(origCtx)
 	ctx.XPath.Ctx = newCtx
 
-	for _, p := range nextRule.Template.Params {
-		if val, ok := paramValues[p.Name]; ok {
-			ctx.XPath.SetVariable(p.Name, val)
-		} else {
-			val, err := evalParamValue(ctx, p.Select, p.Children)
-			if err != nil {
-				ctx.XPath.Ctx = origCtx
-				return fmt.Errorf("xsl:param name='%s' default: %w", p.Name, err)
-			}
-			ctx.XPath.SetVariable(p.Name, val)
-		}
+	if err := ctx.bindParams(nextRule.Template.Params, paramValues); err != nil {
+		ctx.XPath.Ctx = origCtx
+		return err
 	}
 
 	prevRule := ctx.CurrentRule
@@ -1214,20 +1139,13 @@ func (instr *XSLIterate) Execute(ctx *TransformContext) error {
 	ctx.XPath.Ctx = newCtx
 
 	// Evaluate initial parameter values.
+	if err := ctx.bindParams(instr.Params, nil); err != nil {
+		ctx.XPath.Ctx = origCtx
+		return fmt.Errorf("xsl:iterate %w", err)
+	}
+	paramTypes := make(map[string]*SequenceType)
 	for _, p := range instr.Params {
-		val, evalErr := evalParamValue(ctx, p.Select, p.Children)
-		if evalErr != nil {
-			ctx.XPath.Ctx = origCtx
-			return fmt.Errorf("xsl:iterate xsl:param name='%s': %w", p.Name, evalErr)
-		}
-		if p.As != nil {
-			val, evalErr = coerceSequence(p.As, val)
-			if evalErr != nil {
-				ctx.XPath.Ctx = origCtx
-				return fmt.Errorf("xsl:iterate xsl:param name='%s': %w", p.Name, evalErr)
-			}
-		}
-		ctx.XPath.SetVariable(p.Name, val)
+		paramTypes[p.Name] = p.As
 	}
 
 	prevSize := origCtx.Size()
@@ -1280,6 +1198,12 @@ func (instr *XSLIterate) Execute(ctx *TransformContext) error {
 		if nextParams, ok := ctx.XPath.Ctx.Store["xsl:iterate:next-params"]; ok && nextParams != nil {
 			paramMap := nextParams.(map[string]goxpath.Sequence)
 			for name, val := range paramMap {
+				if as := paramTypes[name]; as != nil {
+					if val, err = coerceSequence(as, val); err != nil {
+						ctx.XPath.Ctx = origCtx
+						return fmt.Errorf("xsl:iterate xsl:param name='%s': %w", name, err)
+					}
+				}
 				ctx.XPath.SetVariable(name, val)
 			}
 		}
@@ -1308,13 +1232,9 @@ func (instr *XSLIterate) Execute(ctx *TransformContext) error {
 
 func (instr *XSLNextIteration) Execute(ctx *TransformContext) error {
 	// Evaluate all with-param values in the current context.
-	paramMap := make(map[string]goxpath.Sequence)
-	for _, wp := range instr.WithParams {
-		val, err := evalParamValue(ctx, wp.Select, wp.Children)
-		if err != nil {
-			return fmt.Errorf("xsl:next-iteration xsl:with-param name='%s': %w", wp.Name, err)
-		}
-		paramMap[wp.Name] = val
+	paramMap, err := ctx.evalWithParams(instr.WithParams)
+	if err != nil {
+		return fmt.Errorf("xsl:next-iteration %w", err)
 	}
 	ctx.XPath.Ctx.Store["xsl:iterate:next-params"] = paramMap
 	return errNextIteration
@@ -1584,45 +1504,11 @@ func (ctx *TransformContext) variableContent(children []Instruction, tree bool) 
 }
 
 func (instr *XSLVariable) Execute(ctx *TransformContext) error {
-	var seq goxpath.Sequence
-	if instr.Select != "" {
-		// Variable bound via select expression.
-		result, err := ctx.evalXPath(instr.Select)
-		if err != nil {
-			return fmt.Errorf("xsl:variable name='%s' select='%s': %w", instr.Name, instr.Select, err)
-		}
-		seq = result
-	} else if len(instr.Children) == 1 {
-		if mapInstr, ok := instr.Children[0].(*XSLMap); ok {
-			// Special case: xsl:map produces a map value, not XML nodes.
-			m, err := mapInstr.BuildMap(ctx)
-			if err != nil {
-				return fmt.Errorf("xsl:variable name='%s': %w", instr.Name, err)
-			}
-			seq = goxpath.Sequence{m}
-		} else {
-			var err error
-			if seq, err = ctx.variableContent(instr.Children, instr.As == nil); err != nil {
-				return err
-			}
-		}
-	} else if len(instr.Children) > 0 {
-		var err error
-		if seq, err = ctx.variableContent(instr.Children, instr.As == nil); err != nil {
-			return err
-		}
-	} else {
-		// Empty variable → empty string.
-		seq = goxpath.Sequence{""}
+	val, err := ctx.evalBinding(instr.Select, instr.Children, instr.As)
+	if err != nil {
+		return fmt.Errorf("xsl:variable name='%s': %w", instr.Name, err)
 	}
-	if instr.As != nil {
-		var err error
-		seq, err = coerceSequence(instr.As, seq)
-		if err != nil {
-			return fmt.Errorf("xsl:variable name='%s': %w", instr.Name, err)
-		}
-	}
-	ctx.XPath.SetVariable(instr.Name, seq)
+	ctx.XPath.SetVariable(instr.Name, val)
 	return nil
 }
 
@@ -2463,13 +2349,9 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 	}
 
 	// Evaluate with-param values in the caller's context.
-	paramValues := make(map[string]goxpath.Sequence)
-	for _, wp := range instr.WithParams {
-		val, err := evalParamValue(ctx, wp.Select, wp.Children)
-		if err != nil {
-			return fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
-		}
-		paramValues[wp.Name] = val
+	paramValues, err := ctx.evalWithParams(instr.WithParams)
+	if err != nil {
+		return err
 	}
 
 	// Create isolated variable scope.
@@ -2478,32 +2360,9 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 	ctx.XPath.Ctx = newCtx
 
 	// Set template parameters: with-param overrides, then defaults.
-	for _, p := range tmpl.Params {
-		if val, ok := paramValues[p.Name]; ok {
-			if p.As != nil {
-				var coerceErr error
-				val, coerceErr = coerceSequence(p.As, val)
-				if coerceErr != nil {
-					ctx.XPath.Ctx = origCtx
-					return fmt.Errorf("xsl:param name='%s': %w", p.Name, coerceErr)
-				}
-			}
-			ctx.XPath.SetVariable(p.Name, val)
-		} else {
-			val, err := evalParamValue(ctx, p.Select, p.Children)
-			if err != nil {
-				ctx.XPath.Ctx = origCtx
-				return fmt.Errorf("xsl:param name='%s' default: %w", p.Name, err)
-			}
-			if p.As != nil {
-				val, err = coerceSequence(p.As, val)
-				if err != nil {
-					ctx.XPath.Ctx = origCtx
-					return fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
-				}
-			}
-			ctx.XPath.SetVariable(p.Name, val)
-		}
+	if err := ctx.bindParams(tmpl.Params, paramValues); err != nil {
+		ctx.XPath.Ctx = origCtx
+		return err
 	}
 
 	// If the template has a declared return type (as attribute), capture
@@ -2536,7 +2395,7 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 		return nil
 	}
 
-	err := ctx.ExecuteTemplate(tmpl)
+	err = ctx.ExecuteTemplate(tmpl)
 
 	// Restore original context.
 	ctx.XPath.Ctx = origCtx
@@ -2642,24 +2501,72 @@ func resolveSortCollation(tc *TransformContext, sk SortKey, caseOrder string) (g
 	return tc.XPath.Ctx.Collation(), nil
 }
 
-// evalParamValue evaluates a param/with-param value via select or children body.
-func evalParamValue(ctx *TransformContext, sel string, children []Instruction) (goxpath.Sequence, error) {
-	if sel != "" {
-		return ctx.evalXPath(sel)
-	}
-	if len(children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return nil, err
-			}
+// evalBinding evaluates the value of a variable-binding element (xsl:variable,
+// xsl:param, xsl:with-param; XSLT 3.0 §9.3). Content without "as" gives a
+// document node, content with "as" a sequence. Without select and content, the
+// value is a zero-length string, or the empty sequence if there is an "as".
+func (ctx *TransformContext) evalBinding(sel string, children []Instruction, as *SequenceType) (goxpath.Sequence, error) {
+	var val goxpath.Sequence
+	var err error
+	switch {
+	case sel != "":
+		if val, err = ctx.evalXPath(sel); err != nil {
+			err = fmt.Errorf("select='%s': %w", sel, err)
 		}
-		ctx.popOutput()
-		return finishedItems(fragDoc), nil
+	case len(children) > 0:
+		// xsl:map produces a map, which cannot be the content of a tree.
+		if m, ok := children[0].(*XSLMap); ok && len(children) == 1 {
+			var built *goxpath.XPathMap
+			built, err = m.BuildMap(ctx)
+			val = goxpath.Sequence{built}
+		} else {
+			val, err = ctx.variableContent(children, as == nil)
+		}
+	case as == nil:
+		val = goxpath.Sequence{""}
 	}
-	return goxpath.Sequence{""}, nil
+	if err != nil {
+		return nil, err
+	}
+	if as != nil {
+		return coerceSequence(as, val)
+	}
+	return val, nil
+}
+
+// evalWithParams evaluates xsl:with-param elements in the caller's context.
+func (ctx *TransformContext) evalWithParams(withParams []XSLWithParam) (map[string]goxpath.Sequence, error) {
+	if len(withParams) == 0 {
+		return nil, nil
+	}
+	values := make(map[string]goxpath.Sequence, len(withParams))
+	for _, wp := range withParams {
+		val, err := ctx.evalBinding(wp.Select, wp.Children, wp.As)
+		if err != nil {
+			return nil, fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
+		}
+		values[wp.Name] = val
+	}
+	return values, nil
+}
+
+// bindParams sets the declared parameters in the current scope: to the
+// supplied value, converted to the declared type, or else to the default.
+func (ctx *TransformContext) bindParams(params []TemplateParam, values map[string]goxpath.Sequence) error {
+	for _, p := range params {
+		val, ok := values[p.Name]
+		var err error
+		if !ok {
+			val, err = ctx.evalBinding(p.Select, p.Children, p.As)
+		} else if p.As != nil {
+			val, err = coerceSequence(p.As, val)
+		}
+		if err != nil {
+			return fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
+		}
+		ctx.XPath.SetVariable(p.Name, val)
+	}
+	return nil
 }
 
 // --------------------------------------------------------------------------
