@@ -1,147 +1,158 @@
-# W3C XSLT 3.0 Test Survey — 2026-04-10
+# W3C XSLT 3.0 Test Survey — 2026-12-25
+
+Stand: goxslt `0dde4ce`, goxpath v1.0.24, goxml v1.0.13, gebaut ohne
+`go.work` (wie die CI). Laufzeit 528 s, maximal 10,9 GB RSS.
 
 ## Gesamtergebnis
 
 | Metrik | Wert |
 |--------|------|
-| Total Tests | 14714 |
-| Pass | 4985 (33.9%) |
-| Fail | 8459 |
-| Panic/Crash | **7** |
-| Skip | 1263 |
+| Testfälle im Katalog | 15704 |
+| Nicht anwendbar (N/A) | 6062 |
+| **Anwendbar** | **9642** |
+| Pass | **4419 (45,8 % der anwendbaren)** |
+| Fail | 4895 |
+| Panic/Timeout | 5 |
+| Skip | 323 |
 
-**Veränderung zum letzten Survey (2026-03-27):**
+Seit 2026-12-24 wertet der Survey die `<dependencies>` der Kataloge aus
+(`w3c_deps_test.go`). Die Zahlen vom April (4985 von 14714) sind deshalb
+nicht vergleichbar: Damals zählten XSLT-2.0-only-Fälle und Streaming mit,
+dafür fehlte `misc/regex-syntax`.
 
-| Metrik | Vorher | Jetzt | Δ |
-|--------|--------|-------|---|
-| Pass | 3214 (21.8%) | 4985 (33.9%) | **+1771 (+12.1 pp)** |
-| Panic/Crash | 2849 | **7** | **−2842** |
-| Fail | 7388 | 8459 | +1071 |
+### Nicht anwendbar (erste nicht erfüllte Abhängigkeit)
 
-> Die Crashes sind fast komplett verschwunden. Die meisten waren keine echten Bugs in goxslt, sondern entweder (a) Tests die korrekt fehlschlagen aber vorher in einen Subprocess-Timeout liefen, oder (b) der `misc/unicode-90`-Set, der pro Test einen Regex 63454-mal frisch kompilierte.
+| Grund | Fälle |
+|-------|-------|
+| feature=streaming | 2910 |
+| spec=XSLT20 | 1097 |
+| supports-sweep-and-posture-assessments | 919 |
+| feature=schema_aware | 672 |
+| feature=backwards_compatibility | 121 |
+| feature=namespace_axis | 71 |
+| feature=dtd | 70 |
+| feature=XML_1.1 | 64 |
+| feature=dynamic_evaluation | 59 |
 
-## Top Fehler-Kategorien (nach Häufigkeit)
+## Sets mit den meisten Fehlschlägen
 
-| # | Fehler | Anzahl |
-|---|--------|--------|
-| 1 | **assertion failed** (XPath-Assertion schlägt fehl) | 2852 |
-| 2 | **xml mismatch** (falsche Ausgabe) | 1806 |
-| 3 | **expected error but succeeded** (fehlende Error-Erkennung) | 1246 |
-| 4 | **serialization mismatch** (Serialisierung weicht ab) | 219 |
-| 5 | **unsupported assertion type** (Test-Harness-Lücke) | 173 |
-| 6 | **xsl:evaluate** (dynamische XPath-Auswertung nicht implementiert) | 165 |
-| 7 | **any-of: no match** | 109 |
-| 8 | **string value mismatch** | 102 |
-| 9 | **`element(*, type)`-Syntax** (Sequence-Type Parser) | ~70 |
-| 10 | **`xsl:merge`** (nicht implementiert) | ~60 |
+Fail enthält Panics; „anwendbar“ ist Total minus N/A.
 
-## Top 25 Test-Sets nach bestehendem Pass-Count
+| Test-Set | Pass | Fail | anwendbar |
+|----------|------|------|-----------|
+| misc/unicode-90 | 313 | 1147 | 1460 |
+| misc/error | 193 | 317 | 510 |
+| insn/number | 70 | 198 | 268 |
+| decl/output | 33 | 192 | 225 |
+| fn/system-property-gen | 0 | 166 | 166 |
+| type/namespace | 54 | 133 | 187 |
+| attr/match | 64 | 115 | 179 |
+| misc/regex-syntax | 880 | 107 | 987 |
+| insn/result-document | 37 | 106 | 143 |
+| fn/xml-to-json | 21 | 93 | 114 |
+| type/date | 51 | 87 | 138 |
+| insn/copy | 43 | 85 | 128 |
+| insn/on-empty | 1 | 71 | 72 |
+| attr/use-when | 34 | 65 | 99 |
+| type/arrays | 2 | 60 | 62 |
+| decl/accumulator | 7 | 60 | 67 |
+| expr/axes | 132 | 58 | 190 |
+| attr/mode | 66 | 57 | 141 |
+| attr/as | 54 | 57 | 111 |
+| misc/seqtor | 18 | 54 | 72 |
+| fn/position | 155 | 53 | 208 |
+| insn/for-each-group | 31 | 50 | 81 |
+| decl/function | 40 | 48 | 88 |
+| decl/attribute-set | 2 | 47 | 49 |
+| expr/higher-order-functions | 29 | 46 | 75 |
 
-| Test-Set | Pass | Fail | Total | Pass% |
-|----------|------|------|-------|-------|
-| misc/regex-syntax-xslt20 | 834 | 153 | 987 | **84%** |
-| misc/error | 200 | 379 | 579 | 35% |
-| fn/position | 150 | 61 | 211 | 71% |
-| expr/math | 138 | 20 | 159 | **87%** |
-| type/string | 127 | 9 | 136 | **93%** |
-| misc/regex-classes | 120 | 0 | 120 | **100%** |
-| attr/select | 116 | 42 | 158 | 73% |
-| type/boolean | 110 | 2 | 112 | **98%** |
-| expr/axes | 106 | 96 | 202 | 52% |
-| expr/expression | 92 | 13 | 105 | 88% |
-| fn/core-function | 89 | 1 | 90 | **99%** |
-| attr/match | 84 | 210 | 294 | 29% |
-| attr/as | 80 | 124 | 204 | 39% |
-| decl/variable | 77 | 31 | 108 | 71% |
-| fn/key | 76 | 23 | 99 | 77% |
-| insn/number | 71 | 200 | 271 | 26% |
-| insn/sort | 67 | 13 | 80 | **84%** |
-| attr/streamable | 61 | 78 | 139 | 44% |
-| attr/mode | 58 | 93 | 169 | 34% |
-| insn/result-document | 56 | 98 | 154 | 36% |
-| insn/sequence | 54 | 37 | 92 | 59% |
-| type/date | 53 | 85 | 138 | 38% |
-| type/namespace | 51 | 173 | 224 | 23% |
-| insn/copy | 50 | 97 | 148 | 34% |
-| decl/function | 45 | 64 | 110 | 41% |
+## Fehlerursachen
 
-## Was hat sich seit dem letzten Survey verbessert?
+Grundlage ist ein zweiter Lauf mit `W3C_SURVEY_DETAIL=1`, der pro Fall die
+Fehlermeldung ausgibt (ohne `misc/unicode-90`): 3753 Fehlschläge.
 
-- **`xsl:iterate`** (mit `xsl:break`, `xsl:next-iteration`, `xsl:on-completion`) implementiert
-- **Regex-Cache in `fn:matches`/`fn:replace`/`fn:tokenize`** — Pattern wird pro `(pattern, flags)` einmal kompiliert statt pro Aufruf. ~5,5x schneller bei Loops mit Regex
-- **Subprocess-Timeout im Survey dynamisch** nach Set-Größe — vorher wurden große Sets fälschlicherweise als "Crash" markiert wenn der 30s-Timeout zuschlug
-- **`misc/regex-syntax-xslt20`**: 369 → 834 (+465)
-- **`misc/regex-classes`**: 36 → 120 (**komplett bestanden**)
-- **`misc/error`**: 0 → 200
-- **`expr/math`**: 0 → 138 — `math:*`-Funktionen ergänzt
-- **`decl/function`**: 0 → 45
-- **`fn/key`**, **`type/boolean`**, **`type/string`** — XPath-Bugfixes
-- Diverse XSLT-3.0-Conformance-Fixes: `xsl:number` ohne Kontextknoten (XTTE0990), `xsl:message` mit dynamischen Fehlern, `position()`/`last()` in `xsl:analyze-string`, `div`-by-zero (FOAR0001)
-- **`fn:unparsed-text`**: Encoding-Argument unterstützt (`iso-8859-1` etc.)
+| Ursache | Fälle |
+|---------|-------|
+| xml mismatch (falsche Ausgabe) | 1181 |
+| expected error but succeeded | 852 |
+| assertion failed | 454 |
+| serialization mismatch | 192 |
+| `xsl:evaluate` fehlt (fn/system-property-gen) | 165 |
+| unsupported assertion type (Harness) | 117 |
+| string value mismatch | 104 |
+| any-of: no match | 61 |
+| `accumulator-before()`/`-after()` fehlen | 54 |
+| `snapshot()` / `copy-of()` fehlen | 40 |
+| `fn:base-uri()` fehlt | 39 |
+| `fn:xml-to-json()` fehlt | 38 |
+| `xsl:merge` fehlt | 31 |
+| `xsl:sequence` ohne `select` mit Inhalt abgelehnt | 29 |
 
-## Empfohlene Prioritäten für Implementierung
+### Fehlende Features, gemessen an den Stylesheets der Fehlschläge
 
-### Prio 1 — Höchster Impact (viele Tests, schnell lösbar)
+So viele gescheiterte Tests benutzen das Feature. Das heißt nicht, dass
+jeder davon allein daran scheitert, zeigt aber die Größenordnung.
 
-1. **Sequence-Type Parser-Erweiterung** (`element(*, type)` Syntax)
-   - ~70 Tests blockiert durch "expect close paren, got comma"
-   - Betrifft `attr/as`, `type/*`, mehrere `decl/*`-Sets
+| Feature | gescheiterte Tests | Stand im Code |
+|---------|--------------------|---------------|
+| statische Parameter (`static="yes"`) | 361 | fehlt |
+| Tunnel-Parameter | 242 | fehlt |
+| `xsl:number` | 221 | vorhanden, viele Lücken |
+| Shadow-Attribute (`_select=` usw.) | 151 | fehlt |
+| `xsl:attribute-set` / `use-attribute-sets` | 81 | **fehlt komplett** |
+| `xsl:on-empty` / `xsl:on-non-empty` | 90 | nur Platzhalter, `select` wird ignoriert |
+| `copy-namespaces` | 26 | fehlt |
+| `[xsl:]default-mode` | 22 | fehlt |
 
-2. **`xsl:evaluate`** (dynamische XPath-Auswertung)
-   - 165 Tests blockiert
-   - `fn/system-property-gen` (166 Tests, alle blockiert)
+Beispiel: `<out><xsl:on-empty select="23"/></out>` ergibt `<out />` statt
+`<out>23</out>`. `<test1 xsl:use-attribute-sets="set1"/>` ergibt
+`<test1 />`.
 
-3. **`xsl:merge`** (~60 Tests)
-   - `strm/si-merge` und mehrere `insn/*`-Sets
+### Fehlende statische und dynamische Fehler
 
-4. **`copy-of()` / `outermost()` / `innermost()` / `snapshot()` als Funktionen**
-   - ~50 Tests in Streaming-Sets
+Erwartete Fehlercodes der 852 Fälle „expected error but succeeded“
+(häufigste zuerst):
 
-5. **`accumulator-before()` / `accumulator-after()`**
-   - ~30 Tests in `decl/accumulator`
+| Code | Fälle | Sets |
+|------|-------|------|
+| XTSE0010 | 64 (+6 mit XTSE0090) | misc/error, attr/static, decl/context-item |
+| FORX0002 | 63 | misc/regex-syntax (ungültige Regexe werden akzeptiert) |
+| XTSE0020 | 59 | misc/error, decl/output, attr/package-version |
+| XPTY0004 | 34 | fn/json-to-xml, misc/error |
+| XPST0017 | 29 | type/maps |
+| XTSE0090 | 28 | misc/error, decl/param, attr/use-when |
+| FOJS0006 | 23 | fn/xml-to-json |
+| FORG0001 | 20 | type/date |
+| XPST0003 | 17 | misc/error |
+| XPST0008 | 15 | misc/error, attr/use-when |
+| XTSE3085 | 14 | attr/declared-modes |
 
-### Prio 2 — Mittlerer Impact
+XTSE0010 (unerlaubtes Element im Stylesheet) und XTSE0090 (unbekanntes
+Attribut an einem XSLT-Element) sind statische Prüfungen beim Kompilieren
+und betreffen zusammen fast 100 Fälle.
 
-6. **`misc/unicode-90`** (1460 Tests, 0 Pass)
-   - Tests prüfen Unicode-9.0-Konformität von Regex-Klassen
-   - Go's `regexp` interpretiert XPath-Regex-Klassen wie `\d`, `\w`, `\p{...}` nicht XPath-konform
-   - Eigentlich kein einzelner Bug — bräuchte eine eigene XPath-Regex-Engine oder einen Wrapper, der die Klassen umschreibt
-   - Aufwand-Nutzen-Verhältnis vermutlich schlecht
+## Empfohlene Reihenfolge
 
-7. **`insn/number`** (200 Fail von 271)
-   - Word-Formatierung (`Ww`, `w`, `W`), Sprach-Lokalisierung
+1. **`xsl:attribute-set`** — fehlt komplett, gut abgegrenzt, 81 Tests.
+2. **`xsl:on-empty` / `xsl:on-non-empty` / `xsl:where-populated`**
+   richtig umsetzen (XSLT 3.0 §8.4) — insn/on-empty allein hat 71
+   Fehlschläge.
+3. **Tunnel-Parameter** — 242 Tests, auch für Initial-Mode-Parameter im
+   Harness nötig.
+4. **Statische Prüfungen XTSE0010/XTSE0090/XTSE0020** — viele billige
+   Treffer in misc/error.
+5. **Statische Parameter und Shadow-Attribute** — größerer Umbau, weil
+   sie zur Compile-Zeit ausgewertet werden müssen.
+6. **`xsl:evaluate`** — 165 Fälle in einem Set.
 
-8. **`attr/match`** (210 Fail von 294, 29%)
-9. **`type/namespace`** (173 Fail von 224, 23%)
-10. **`insn/copy`** (97 Fail von 148, 34%)
+## Reproduzieren
 
-### Prio 3 — Qualitätsverbesserung bestehender Features
+```bash
+# Survey (≈ 9 min), vergleicht mit testdata/w3c_baseline.txt
+GOWORK=off W3C_SURVEY=1 go test -v -run 'TestW3CSurvey$' -timeout 3600s .
 
-| Set | Pass% | Fehlende Tests |
-|-----|-------|----------------|
-| `fn/core-function` | 99% | 1 |
-| `type/boolean` | 98% | 2 |
-| `type/string` | 93% | 9 |
-| `expr/math` | 87% | 20 |
-| `misc/regex-syntax-xslt20` | 84% | 153 |
-| `insn/sort` | 84% | 13 |
-| `expr/expression` | 88% | 13 |
-
-### Sets die komplett übersprungen werden (kein Stylesheet / Packages)
-
-- `sandp/*` (alle ~900 Tests): Streaming-and-Patterns — alles Skip
-- `decl/accept` (50): Package-Level — alles Skip
-- `decl/expose` (42): Package-Level — alles Skip
-- `decl/override` (102): Package-Level
-- `decl/package` (57): Package-Level
-
-## Schnellster Weg zu mehr bestandenen Tests
-
-| Aktion | Geschätzte zusätzliche Passes |
-|--------|-------------------------------|
-| `element(*, type)` Sequence-Type Syntax | +70-100 |
-| `xsl:evaluate` implementieren | +150-200 |
-| `xsl:merge` implementieren | +50-80 |
-| `copy-of()` / `snapshot()` / `outermost()` als Fn | +50-100 |
-| `accumulator-before/after` | +30-50 |
-| `insn/number` Word-Formatierung | +50-100 |
+# Ein Set mit Fehlermeldung pro Fall
+go test -c -o survey.test .
+W3C_SURVEY_SET_FILE=$PWD/testdata/w3c/tests/insn/on-empty/_on-empty-test-set.xml \
+  W3C_SURVEY_DETAIL=1 ./survey.test -test.run 'TestW3CSurveyOneSet$'
+```
