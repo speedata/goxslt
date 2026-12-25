@@ -308,6 +308,11 @@ type XSLOnNonEmpty struct {
 	Children []Instruction
 }
 
+// XSLDocument represents xsl:document, which constructs a document node.
+type XSLDocument struct {
+	Children []Instruction
+}
+
 // XSLSequenceConstructor is a generic wrapper for a sequence of instructions.
 type XSLSequenceConstructor struct {
 	Children []Instruction

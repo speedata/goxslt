@@ -640,11 +640,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 				}
 
 				// Collect results.
-				children := fragDoc.Children()
-				var seq goxpath.Sequence
-				for _, child := range children {
-					seq = append(seq, child)
-				}
+				seq := finishedItems(fragDoc)
 
 				// Validate/coerce return type.
 				if fdef.As != nil {
@@ -701,6 +697,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		}
 	}
 
+	finishTree(resultDoc)
 	return &TransformResult{
 		Document:           resultDoc,
 		SecondaryDocuments: tc.SecondaryDocuments,
@@ -1352,13 +1349,14 @@ func (instr *XSLPerformSort) Execute(ctx *TransformContext) error {
 			}
 		}
 		ctx.popOutput()
+		finishTree(fragDoc)
 		nodes = fragDoc.Children()
 	}
 	if err := ctx.sortNodes(nodes, instr.Sorts); err != nil {
 		return err
 	}
 	for _, n := range nodes {
-		ctx.output().Append(n)
+		ctx.appendNode(n)
 	}
 	return nil
 }
@@ -1579,13 +1577,10 @@ func (ctx *TransformContext) variableContent(children []Instruction, tree bool) 
 		}
 	}
 	if tree {
+		finishTree(fragDoc)
 		return goxpath.Sequence{fragDoc}, nil
 	}
-	seq := make(goxpath.Sequence, 0, len(fragDoc.Children()))
-	for _, child := range fragDoc.Children() {
-		seq = append(seq, child)
-	}
-	return seq, nil
+	return finishedItems(fragDoc), nil
 }
 
 func (instr *XSLVariable) Execute(ctx *TransformContext) error {
@@ -1638,13 +1633,8 @@ func (instr *XSLCopyOf) Execute(ctx *TransformContext) error {
 	}
 	for _, item := range result {
 		switch n := item.(type) {
-		case *goxml.XMLDocument:
-			// copy-of a document node copies its children, not the document node itself.
-			for _, child := range n.Children() {
-				ctx.output().Append(child)
-			}
 		case goxml.XMLNode:
-			ctx.output().Append(n)
+			ctx.appendNode(copyNode(n))
 		case string:
 			ctx.appendAtomic(n)
 		}
@@ -1659,12 +1649,8 @@ func (instr *XSLSequence) Execute(ctx *TransformContext) error {
 	}
 	for _, item := range result {
 		switch n := item.(type) {
-		case *goxml.XMLDocument:
-			for _, child := range n.Children() {
-				ctx.output().Append(child)
-			}
 		case goxml.XMLNode:
-			ctx.output().Append(n)
+			ctx.appendNode(n)
 		default:
 			ctx.appendAtomic(goxpath.ItemStringvalue(n))
 		}
@@ -2097,9 +2083,7 @@ func (instr *XSLMapEntry) Execute(ctx *TransformContext) error {
 			}
 		}
 		ctx.popOutput()
-		for _, c := range fragDoc.Children() {
-			value = append(value, c)
-		}
+		value = finishedItems(fragDoc)
 	}
 	ctx.MapBuilder.Entries = append(ctx.MapBuilder.Entries, goxpath.MapEntry{Key: key, Value: value})
 	return nil
@@ -2136,6 +2120,7 @@ func (instr *XSLResultDocument) Execute(ctx *TransformContext) error {
 	}
 	ctx.popOutput()
 
+	finishTree(secDoc)
 	ctx.SecondaryDocuments[href] = secDoc
 	return nil
 }
@@ -2381,11 +2366,9 @@ func (instr *XSLCopy) Execute(ctx *TransformContext) error {
 	case goxml.ProcInst:
 		ctx.output().Append(goxml.ProcInst{Target: n.Target, Inst: n.Inst})
 	case *goxml.XMLDocument:
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				return err
-			}
-		}
+		return ctx.constructDocument(func() error {
+			return ctx.executeAll(instr.Children)
+		})
 	}
 	return nil
 }
@@ -2455,6 +2438,8 @@ func nodeStringValue(n goxml.XMLNode) string {
 	case goxml.CharData:
 		return t.Contents
 	case *goxml.Element:
+		return t.Stringvalue()
+	case *goxml.XMLDocument:
 		return t.Stringvalue()
 	default:
 		return ""
@@ -2543,7 +2528,7 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 		// Write the coerced result back to the actual output.
 		for _, item := range seq {
 			if node, ok := item.(goxml.XMLNode); ok {
-				ctx.output().Append(node)
+				ctx.appendNode(node)
 			} else {
 				ctx.appendAtomic(fmt.Sprintf("%v", item))
 			}
@@ -2672,11 +2657,7 @@ func evalParamValue(ctx *TransformContext, sel string, children []Instruction) (
 			}
 		}
 		ctx.popOutput()
-		var seq goxpath.Sequence
-		for _, child := range fragDoc.Children() {
-			seq = append(seq, child)
-		}
-		return seq, nil
+		return finishedItems(fragDoc), nil
 	}
 	return goxpath.Sequence{""}, nil
 }
@@ -2902,7 +2883,9 @@ type ShallowCopyRuleSet struct{}
 func (b *ShallowCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) error {
 	switch n := node.(type) {
 	case *goxml.XMLDocument:
-		return ctx.ApplyTemplates(ctx.CurrentMode, n.Children())
+		return ctx.constructDocument(func() error {
+			return ctx.ApplyTemplates(ctx.CurrentMode, n.Children())
+		})
 	case *goxml.Element:
 		elt := goxml.NewElement()
 		elt.Name = n.Name

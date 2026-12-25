@@ -1184,12 +1184,12 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		return nil, nil
 
 	case "document":
-		// xsl:document creates a document node. Similar to xsl:result-document without href.
+		// xsl:document creates a document node.
 		children, err := compileChildren(elt, expandText, namespaces)
 		if err != nil {
 			return nil, err
 		}
-		return &XSLSequenceConstructor{Children: children}, nil
+		return &XSLDocument{Children: children}, nil
 
 	default:
 		// Forwards-compatible mode: compile xsl:fallback children if present.

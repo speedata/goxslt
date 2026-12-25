@@ -117,22 +117,28 @@ func (instr *XSLConditionalContent) Execute(ctx *TransformContext) error {
 }
 
 // isVacuous reports whether an item of a temporary fragment is vacuous for
-// xsl:on-empty and xsl:on-non-empty: a zero-length text node or string. Empty
-// document nodes never show up in the fragment, because their children are
-// spliced in.
+// xsl:on-empty and xsl:on-non-empty: a zero-length text node or string, or a
+// document node without children.
 func isVacuous(item goxml.XMLNode) bool {
-	cd, ok := item.(goxml.CharData)
-	return ok && cd.Contents == ""
+	switch t := item.(type) {
+	case goxml.CharData:
+		return t.Contents == ""
+	case *goxml.XMLDocument:
+		return len(t.Children()) == 0
+	}
+	return false
 }
 
 // isDeemedEmpty reports whether xsl:where-populated drops an item of a
-// temporary fragment: an element without children, or a text node, string,
+// temporary fragment: an element or document node without children, or a text node, string,
 // attribute, comment or processing instruction whose string value is empty.
 func isDeemedEmpty(item goxml.XMLNode) bool {
 	switch t := item.(type) {
 	case goxml.CharData:
 		return t.Contents == ""
 	case *goxml.Element:
+		return len(t.Children()) == 0
+	case *goxml.XMLDocument:
 		return len(t.Children()) == 0
 	case *goxml.Attribute:
 		return t.Value == ""
@@ -233,5 +239,5 @@ func (ctx *TransformContext) transferItem(item goxml.XMLNode, atomic bool) {
 			return
 		}
 	}
-	ctx.output().Append(item)
+	ctx.appendNode(item)
 }
