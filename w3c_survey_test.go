@@ -7,8 +7,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,14 +23,26 @@ import (
 // run with W3C_UPDATE_BASELINE=1, one "category/set/test-case" per line.
 const w3cBaselineFile = "testdata/w3c_baseline.txt"
 
+// w3cSlowSet ("category/set") takes several times as long as all other sets
+// together and needs gigabytes of memory. The survey leaves it out unless
+// W3C_SURVEY_FULL is set.
+const w3cSlowSet = "misc/unicode-90"
+
+// surveyWorkers is the number of test sets the survey runs at the same time.
+// It stays well below the number of CPUs because of the 5s per-test timeout.
+var surveyWorkers = min(4, max(1, runtime.NumCPU()/2))
+
 // TestW3CSurvey runs ALL test cases from ALL test sets using subprocess isolation
-// and produces a comprehensive report. Skipped by default (takes ~90s).
+// and produces a comprehensive report. Skipped by default.
 // Run with: W3C_SURVEY=1 go test -v -run 'TestW3CSurvey$' -timeout 3600s ./...
 //
 // Test cases whose catalog dependencies goxslt does not meet (see
 // w3c_deps_test.go) are reported as N/A and not run. The survey compares the
 // passing tests with testdata/w3c_baseline.txt and fails on regressions; set
 // W3C_UPDATE_BASELINE=1 to rewrite the baseline instead.
+//
+// w3cSlowSet only runs with W3C_SURVEY_FULL=1. Without it, its baseline
+// entries are neither compared nor changed.
 func TestW3CSurvey(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping W3C survey in short mode")
@@ -53,19 +68,72 @@ func TestW3CSurvey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var allStats []surveySetStats
+	full := os.Getenv("W3C_SURVEY_FULL") != ""
+	slowDir := filepath.Join(w3cTestSuiteDir, "tests", filepath.FromSlash(w3cSlowSet))
+	var files, slowFiles []string
 	for _, tsFile := range testSetFiles {
-		stats, err := runSurveySet(testBinary, tsFile)
-		if err != nil {
-			t.Errorf("%s: %v", tsFile, err)
+		if filepath.Dir(tsFile) == slowDir {
+			slowFiles = append(slowFiles, tsFile)
+		} else {
+			files = append(files, tsFile)
+		}
+	}
+
+	var allStats []surveySetStats
+	record := func(o surveyOutcome) {
+		stats := o.stats
+		if o.err != nil {
+			t.Errorf("%s: %v", stats.File, o.err)
 		}
 		allStats = append(allStats, stats)
 		fmt.Printf("  %-10s %-40s pass=%d fail=%d panic=%d skip=%d n/a=%d total=%d\n",
 			stats.Category, stats.Name, stats.Pass, stats.Fail, stats.Panic, stats.Skip, stats.NA, stats.Total)
 	}
+	for o := range runSurveySets(testBinary, files, surveyWorkers) {
+		record(o)
+	}
+	if full {
+		// On its own, so that it does not slow down the other sets.
+		for o := range runSurveySets(testBinary, slowFiles, 1) {
+			record(o)
+		}
+	} else {
+		fmt.Printf("  %s left out (set W3C_SURVEY_FULL=1 to run it)\n", w3cSlowSet)
+	}
 
 	printSurveyReport(allStats)
-	compareSurveyBaseline(t, testBinary, allStats)
+	compareSurveyBaseline(t, testBinary, allStats, full)
+}
+
+// surveyOutcome is the result of one runSurveySet call.
+type surveyOutcome struct {
+	stats surveySetStats
+	err   error
+}
+
+// runSurveySets runs the test-set files in the given number of parallel
+// subprocesses and delivers the outcomes in the order they finish.
+func runSurveySets(testBinary string, files []string, workers int) <-chan surveyOutcome {
+	jobs := make(chan string)
+	outcomes := make(chan surveyOutcome)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for tsFile := range jobs {
+				stats, err := runSurveySet(testBinary, tsFile)
+				outcomes <- surveyOutcome{stats, err}
+			}
+		})
+	}
+	go func() {
+		for _, tsFile := range files {
+			jobs <- tsFile
+		}
+		close(jobs)
+		wg.Wait()
+		close(outcomes)
+	}()
+	return outcomes
 }
 
 // surveySetStats holds the outcome of one test-set file.
@@ -254,10 +322,29 @@ func printSurveyReport(allStats []surveySetStats) {
 
 // compareSurveyBaseline checks the survey's passing tests against
 // w3cBaselineFile, or rewrites it when W3C_UPDATE_BASELINE is set. Sets with
-// regressions are run once more before they count: the 5s per-test timeout
-// lets a test or two fail under load.
-func compareSurveyBaseline(t *testing.T, testBinary string, allStats []surveySetStats) {
+// regressions are run once more before they count or are removed: the 5s
+// per-test timeout lets a test or two fail under load. Unless full is set,
+// the entries of w3cSlowSet are not compared and stay in the baseline as
+// they are.
+func compareSurveyBaseline(t *testing.T, testBinary string, allStats []surveySetStats, full bool) {
 	t.Helper()
+	data, readErr := os.ReadFile(w3cBaselineFile)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		t.Fatal(readErr)
+	}
+	baseline := make(map[string]bool)
+	var leftOut []string // baseline entries of w3cSlowSet if it did not run
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "":
+		case !full && strings.HasPrefix(line, w3cSlowSet+"/"):
+			leftOut = append(leftOut, line)
+		default:
+			baseline[line] = true
+		}
+	}
+
 	passed := make(map[string]bool)
 	setOf := make(map[string]int) // test key → index into allStats
 	for i, s := range allStats {
@@ -269,29 +356,13 @@ func compareSurveyBaseline(t *testing.T, testBinary string, allStats []surveySet
 		}
 	}
 
-	if os.Getenv("W3C_UPDATE_BASELINE") != "" {
-		names := make([]string, 0, len(passed))
-		for name := range passed {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		if err := os.WriteFile(w3cBaselineFile, []byte(strings.Join(names, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("Baseline updated: %d passing tests written to %s", len(names), w3cBaselineFile)
-		return
-	}
-
-	data, err := os.ReadFile(w3cBaselineFile)
-	if err != nil {
+	update := os.Getenv("W3C_UPDATE_BASELINE") != ""
+	if readErr != nil && !update {
 		t.Logf("No baseline file found (%s) — run with W3C_UPDATE_BASELINE=1 to create", w3cBaselineFile)
 		return
 	}
-	baseline := make(map[string]bool)
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			baseline[line] = true
-		}
+	if len(leftOut) > 0 && !update {
+		t.Logf("%d baseline entries of %s not compared", len(leftOut), w3cSlowSet)
 	}
 
 	regressedSets := make(map[int]bool)
@@ -317,6 +388,20 @@ func compareSurveyBaseline(t *testing.T, testBinary string, allStats []surveySet
 				t.Logf("passed on second run: %s", again.key(name))
 			}
 		}
+	}
+
+	if update {
+		names := slices.Clone(leftOut)
+		for name := range passed {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		if err := os.WriteFile(w3cBaselineFile, []byte(strings.Join(names, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("Baseline updated: %d passing tests written to %s, %d of them kept from %s, which did not run",
+			len(names), w3cBaselineFile, len(leftOut), w3cSlowSet)
+		return
 	}
 
 	var regressions, improvements []string

@@ -61,8 +61,11 @@ go test ./...                  # unit tests + whitelisted W3C tests (~1s)
 git clone https://github.com/w3c/xslt30-test.git testdata/w3c
 go test -v -run TestW3C ./...  # run whitelisted tests (~1s)
 
-# full survey across all ~14700 tests (~90s)
-W3C_SURVEY=1 go test -v -run TestW3CSurvey -timeout 3600s ./...
+# survey across all test sets except misc/unicode-90
+W3C_SURVEY=1 go test -v -run 'TestW3CSurvey$' -timeout 3600s .
+
+# include misc/unicode-90 (takes several minutes and gigabytes of memory)
+W3C_SURVEY=1 W3C_SURVEY_FULL=1 go test -v -run 'TestW3CSurvey$' -timeout 3600s .
 ```
 
 ## License

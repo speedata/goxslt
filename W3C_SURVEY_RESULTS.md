@@ -153,8 +153,11 @@ und betreffen zusammen fast 100 Fälle.
 ## Reproduzieren
 
 ```bash
-# Survey (≈ 9 min), vergleicht mit testdata/w3c_baseline.txt
+# Survey ohne misc/unicode-90, vergleicht mit testdata/w3c_baseline.txt
 GOWORK=off W3C_SURVEY=1 go test -v -run 'TestW3CSurvey$' -timeout 3600s .
+
+# Voller Survey einschließlich misc/unicode-90 (mehrere Minuten länger)
+GOWORK=off W3C_SURVEY=1 W3C_SURVEY_FULL=1 go test -v -run 'TestW3CSurvey$' -timeout 3600s .
 
 # Ein Set mit Fehlermeldung pro Fall
 go test -c -o survey.test .
