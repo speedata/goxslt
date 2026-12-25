@@ -2336,7 +2336,7 @@ func (instr *XSLCopy) Execute(ctx *TransformContext) error {
 			}
 		}
 		ctx.popOutput()
-	case goxml.Attribute:
+	case *goxml.Attribute:
 		if elt, ok := ctx.output().(*goxml.Element); ok {
 			elt.SetAttribute(xml.Attr{
 				Name:  xml.Name{Local: n.Name, Space: n.Namespace},

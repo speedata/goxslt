@@ -531,6 +531,25 @@ func TestCopyText(t *testing.T) {
 	}
 }
 
+func TestCopyAttribute(t *testing.T) {
+	result := runXSLT(t,
+		`<root><item id="1" xml:lang="de">Hello</item></root>`,
+		`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="item">
+    <xsl:copy><xsl:apply-templates select="@*"/></xsl:copy>
+  </xsl:template>
+  <xsl:template match="@*">
+    <xsl:copy/>
+  </xsl:template>
+  <xsl:template match="/">
+    <out><xsl:apply-templates select="root/item"/></out>
+  </xsl:template>
+</xsl:stylesheet>`)
+	if want := `<out><item id="1" xml:lang="de" /></out>`; result != want {
+		t.Errorf("got %s, want %s", result, want)
+	}
+}
+
 func TestCopyWithBody(t *testing.T) {
 	result := runXSLT(t,
 		`<root><item>A</item><item>B</item></root>`,
