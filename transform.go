@@ -669,6 +669,14 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		if !ok {
 			return nil, fmt.Errorf("initial-template: no template named '%s'", opts.InitialTemplate)
 		}
+		for _, p := range tmpl.Params {
+			if p.Required {
+				return nil, missingParamError("XTDE0060", p.Name)
+			}
+		}
+		if err := tc.bindParams(tmpl.Params, nil); err != nil {
+			return nil, err
+		}
 		if err := tc.ExecuteTemplate(tmpl); err != nil {
 			return nil, err
 		}
@@ -793,6 +801,9 @@ func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.X
 func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl, opts TransformOptions) error {
 	if !decl.IsParam {
 		return decl.Var.Execute(tc)
+	}
+	if _, ok := opts.Parameters[decl.Param.Name]; !ok && decl.Param.Required {
+		return missingParamError("XTDE0050", decl.Param.Name)
 	}
 	return tc.bindParams([]TemplateParam{*decl.Param}, opts.Parameters)
 }
@@ -979,92 +990,52 @@ func (instr *XSLNextMatch) Execute(ctx *TransformContext) error {
 	if ctx.CurrentRule == nil || ctx.CurrentMode == nil {
 		return nil
 	}
-	node := ctx.CurrentNode
-	nextRule, err := ctx.CurrentMode.GetNextRule(node, ctx.MatchCtx, ctx.CurrentRule)
+	rule, err := ctx.CurrentMode.GetNextRule(ctx.CurrentNode, ctx.MatchCtx, ctx.CurrentRule)
 	if err != nil {
 		return err
 	}
-	// Evaluate with-param values in the caller's context.
-	paramValues, tunnel, err := ctx.evalWithParams(instr.WithParams)
-	if err != nil {
-		return err
-	}
-	defer ctx.enterTemplate(tunnel)()
-	if nextRule == nil {
-		// No next matching rule — apply built-in rules.
-		return ctx.processBuiltIn(ctx.CurrentMode, node, paramValues)
-	}
-
-	// Create isolated variable scope.
-	origCtx := ctx.XPath.Ctx
-	newCtx := goxpath.CopyContext(origCtx)
-	ctx.XPath.Ctx = newCtx
-
-	if err := ctx.bindParams(nextRule.Template.Params, paramValues); err != nil {
-		ctx.XPath.Ctx = origCtx
-		return err
-	}
-
-	prevRule := ctx.CurrentRule
-	ctx.CurrentRule = nextRule
-	ctx.recursionDepth++
-	if ctx.recursionDepth > maxRecursionDepth {
-		ctx.recursionDepth--
-		ctx.CurrentRule = prevRule
-		ctx.XPath.Ctx = origCtx
-		return fmt.Errorf("XTDE0560: template recursion depth exceeds %d", maxRecursionDepth)
-	}
-	err = ctx.ExecuteTemplate(nextRule.Template)
-	ctx.recursionDepth--
-	ctx.CurrentRule = prevRule
-	ctx.XPath.Ctx = origCtx
-	return err
+	return ctx.applyRule(rule, instr.WithParams)
 }
 
 func (instr *XSLApplyImports) Execute(ctx *TransformContext) error {
 	if ctx.CurrentRule == nil || ctx.CurrentMode == nil {
 		return nil
 	}
-	// apply-imports looks for rules with lower import precedence only.
-	// For now we use the same logic as next-match.
-	node := ctx.CurrentNode
-	nextRule, err := ctx.CurrentMode.GetNextRule(node, ctx.MatchCtx, ctx.CurrentRule)
-	if err != nil {
-		return err
-	}
+	rule := ctx.CurrentMode.getImportedRule(ctx.CurrentNode, ctx.MatchCtx, ctx.CurrentRule)
+	return ctx.applyRule(rule, instr.WithParams)
+}
+
+// applyRule applies rule to the current node, or the built-in rule if rule is
+// nil.
+func (ctx *TransformContext) applyRule(rule *Rule, withParams []XSLWithParam) error {
 	// Evaluate with-param values in the caller's context.
-	paramValues, tunnel, err := ctx.evalWithParams(instr.WithParams)
+	paramValues, tunnel, err := ctx.evalWithParams(withParams)
 	if err != nil {
 		return err
 	}
 	defer ctx.enterTemplate(tunnel)()
-	if nextRule == nil {
-		return ctx.processBuiltIn(ctx.CurrentMode, node, paramValues)
+	if rule == nil {
+		return ctx.processBuiltIn(ctx.CurrentMode, ctx.CurrentNode, paramValues)
 	}
 
-	origCtx := ctx.XPath.Ctx
-	newCtx := goxpath.CopyContext(origCtx)
-	ctx.XPath.Ctx = newCtx
+	ctx.recursionDepth++
+	defer func() { ctx.recursionDepth-- }()
+	if ctx.recursionDepth > maxRecursionDepth {
+		return fmt.Errorf("XTDE0560: template recursion depth exceeds %d", maxRecursionDepth)
+	}
 
-	if err := ctx.bindParams(nextRule.Template.Params, paramValues); err != nil {
-		ctx.XPath.Ctx = origCtx
+	// Create isolated variable scope.
+	origCtx := ctx.XPath.Ctx
+	ctx.XPath.Ctx = goxpath.CopyContext(origCtx)
+	defer func() { ctx.XPath.Ctx = origCtx }()
+	if err := ctx.bindParams(rule.Template.Params, paramValues); err != nil {
 		return err
 	}
 
 	prevRule := ctx.CurrentRule
-	ctx.CurrentRule = nextRule
-	ctx.recursionDepth++
-	if ctx.recursionDepth > maxRecursionDepth {
-		ctx.recursionDepth--
-		ctx.CurrentRule = prevRule
-		ctx.XPath.Ctx = origCtx
-		return fmt.Errorf("XTDE0560: template recursion depth exceeds %d", maxRecursionDepth)
-	}
-	err = ctx.ExecuteTemplate(nextRule.Template)
-	ctx.recursionDepth--
-	ctx.CurrentRule = prevRule
-	ctx.XPath.Ctx = origCtx
-	return err
+	ctx.CurrentRule = rule
+	defer func() { ctx.CurrentRule = prevRule }()
+	return ctx.ExecuteTemplate(rule.Template)
 }
 
 func (instr *XSLForEach) Execute(ctx *TransformContext) error {
@@ -2533,6 +2504,10 @@ func (ctx *TransformContext) evalBinding(sel string, children []Instruction, as 
 	return val, nil
 }
 
+func missingParamError(code, name string) error {
+	return fmt.Errorf("%s: no value for the required parameter $%s", code, name)
+}
+
 // bindParams sets the declared parameters in the current scope: to the
 // supplied value, converted to the declared type, or else to the default.
 func (ctx *TransformContext) bindParams(params []TemplateParam, values map[string]goxpath.Sequence) error {
@@ -2542,6 +2517,9 @@ func (ctx *TransformContext) bindParams(params []TemplateParam, values map[strin
 			val, ok = ctx.tunnelParams[p.Tunnel]
 		}
 		var err error
+		if !ok && p.Required {
+			return missingParamError("XTDE0700", p.Name)
+		}
 		if !ok {
 			val, err = ctx.evalBinding(p.Select, p.Children, p.As)
 		} else if p.As != nil {

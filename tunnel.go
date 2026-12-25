@@ -91,9 +91,10 @@ func (ctx *TransformContext) processBuiltIn(mode *Mode, node goxml.XMLNode, valu
 	return mode.BuiltInRules.Process(node, ctx)
 }
 
-// checkCallParams reports xsl:call-template instructions in the stylesheet
-// modules that pass an ordinary parameter which the template does not declare
-// (XTSE0680). It is no error in backwards compatible mode.
+// checkCallParams checks the ordinary parameters of the xsl:call-template
+// instructions in the stylesheet modules. A call must pass all required
+// parameters (XTSE0690) and, unless in backwards compatible mode, only
+// parameters that the template declares (XTSE0680).
 func (cc *compileContext) checkCallParams() error {
 	for _, root := range cc.modules {
 		if err := cc.checkCallParamsIn(root, false); err != nil {
@@ -115,9 +116,9 @@ func (cc *compileContext) checkCallParamsIn(elt *goxml.Element, compat bool) err
 			}
 		}
 	}
-	if isXSL && elt.Name == "call-template" && !compat {
+	if isXSL && elt.Name == "call-template" {
 		if tmpl, ok := cc.ss.NamedTemplates[attrValue(elt, "name")]; ok {
-			if err := checkCall(elt, tmpl); err != nil {
+			if err := checkCall(elt, tmpl, compat); err != nil {
 				return err
 			}
 		}
@@ -132,13 +133,14 @@ func (cc *compileContext) checkCallParamsIn(elt *goxml.Element, compat bool) err
 	return nil
 }
 
-func checkCall(call *goxml.Element, tmpl *TemplateBody) error {
+func checkCall(call *goxml.Element, tmpl *TemplateBody, compat bool) error {
 	declared := make(map[string]bool)
 	for _, p := range tmpl.Params {
 		if p.Tunnel == "" {
 			declared[p.Name] = true
 		}
 	}
+	passed := make(map[string]bool)
 	for _, child := range call.Children() {
 		wp, ok := child.(*goxml.Element)
 		if !ok || wp.Namespaces[wp.Prefix] != xslNS || wp.Name != "with-param" {
@@ -148,8 +150,18 @@ func checkCall(call *goxml.Element, tmpl *TemplateBody) error {
 		if err != nil {
 			return err
 		}
-		if name := attrValue(wp, "name"); tunnel == "" && !declared[name] {
+		if tunnel != "" {
+			continue
+		}
+		name := attrValue(wp, "name")
+		passed[name] = true
+		if !declared[name] && !compat {
 			return fmt.Errorf("XTSE0680: template '%s' has no parameter $%s (line %d)", attrValue(call, "name"), name, wp.Line)
+		}
+	}
+	for _, p := range tmpl.Params {
+		if p.Required && p.Tunnel == "" && !passed[p.Name] {
+			return fmt.Errorf("XTSE0690: call of template '%s' lacks the required parameter $%s (line %d)", attrValue(call, "name"), p.Name, call.Line)
 		}
 	}
 	return nil

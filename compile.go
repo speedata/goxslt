@@ -90,6 +90,7 @@ type compileContext struct {
 	allModeRules []allModeRule    // templates with mode="#all"
 	attrSetRefs  []attrSetRef     // use-attribute-sets references, checked at the end
 	modules      []*goxml.Element // root elements of the modules, for checkCallParams
+	importsFrom  int              // lowest precedence that a module imported by the current one can have
 }
 
 // Compile parses an XSLT stylesheet (already parsed as a goxml document) and
@@ -108,9 +109,10 @@ func Compile(xsltDoc *goxml.XMLDocument) (*Stylesheet, error) {
 	ss.Modes[""] = ss.DefaultMode
 
 	cc := &compileContext{
-		ss:         ss,
-		precedence: 1,
-		visited:    make(map[string]bool),
+		ss:          ss,
+		precedence:  1,
+		importsFrom: 1,
+		visited:     make(map[string]bool),
 	}
 
 	if err := cc.compileStylesheet(xsltDoc); err != nil {
@@ -138,7 +140,25 @@ func finalizeStylesheet(ss *Stylesheet) {
 	for _, m := range ss.Modes {
 		m.ComputeRankings()
 	}
+	dropOverriddenDecls(ss)
 	sortGlobalDecls(ss)
+}
+
+// dropOverriddenDecls removes the global declarations that a later one with the
+// same name overrides. Imported modules come before the importing one, so the
+// last declaration has the highest import precedence.
+func dropOverriddenDecls(ss *Stylesheet) {
+	last := make(map[string]int, len(ss.GlobalDecls))
+	for i, d := range ss.GlobalDecls {
+		last[declName(d)] = i
+	}
+	var kept []GlobalDecl
+	for i, d := range ss.GlobalDecls {
+		if last[declName(d)] == i {
+			kept = append(kept, d)
+		}
+	}
+	ss.GlobalDecls = kept
 }
 
 // sortGlobalDecls performs a topological sort of global declarations so that
@@ -272,10 +292,11 @@ func CompileFile(xsltPath string) (*Stylesheet, error) {
 	ss.Modes[""] = ss.DefaultMode
 
 	cc := &compileContext{
-		ss:         ss,
-		precedence: 1,
-		visited:    map[string]bool{absPath: true},
-		moduleURI:  fileURI(absPath),
+		ss:          ss,
+		precedence:  1,
+		importsFrom: 1,
+		visited:     map[string]bool{absPath: true},
+		moduleURI:   fileURI(absPath),
 	}
 
 	if err := cc.compileStylesheet(xsltDoc); err != nil {
@@ -569,6 +590,8 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 	savedModuleURI := cc.moduleURI
 
 	// Imported stylesheet gets the current (lower) precedence.
+	savedImportsFrom := cc.importsFrom
+	cc.importsFrom = cc.precedence
 	cc.moduleURI = uri
 	if err := cc.compileStylesheet(doc); err != nil {
 		return fmt.Errorf("XSLT: in imported %s: %w", href, err)
@@ -577,6 +600,7 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 	// After import: bump precedence so the importing stylesheet gets a higher
 	// one. The imported stylesheet may have raised it with its own imports.
 	cc.precedence++
+	cc.importsFrom = savedImportsFrom
 	cc.moduleURI = savedModuleURI
 	return nil
 }
@@ -675,6 +699,7 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 		return err
 	}
 	body.Name = nameAttr
+	body.importsFrom = cc.importsFrom
 	body.BaseURI = staticBaseURI(cc.moduleURI, elt)
 
 	// Parse optional as attribute for return type checking.
@@ -1417,6 +1442,9 @@ func compileParam(elt *goxml.Element, expandText bool, namespaces map[string]str
 	if p.Tunnel, err = tunnelName(elt); err != nil {
 		return p, err
 	}
+	if p.Required, err = booleanAttr(elt, "xsl:param", "required", false); err != nil {
+		return p, err
+	}
 	if p.Select == "" {
 		if p.Children, err = compileChildren(elt, expandText, namespaces); err != nil {
 			return p, err
@@ -1426,6 +1454,9 @@ func compileParam(elt *goxml.Element, expandText bool, namespaces map[string]str
 		if p.As, err = parseSequenceType(as); err != nil {
 			return p, fmt.Errorf("XSLT: xsl:param name='%s' as='%s': %w", p.Name, as, err)
 		}
+	}
+	if p.Required && (p.Select != "" || len(p.Children) > 0) {
+		return p, fmt.Errorf("XTSE0010: required parameter $%s must not have a default value (line %d)", p.Name, elt.Line)
 	}
 	return p, nil
 }

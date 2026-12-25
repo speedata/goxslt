@@ -55,3 +55,38 @@ func TestNestedImportPrecedence(t *testing.T) {
 		t.Errorf("got %q, want the template of the importing stylesheet", got)
 	}
 }
+
+// xsl:apply-imports considers only the modules that the module of the current
+// rule imports; xsl:next-match considers all rules of lower rank.
+func TestApplyImports(t *testing.T) {
+	const end = `</xsl:stylesheet>`
+	files := map[string]string{
+		"main.xsl": xslHead + `<xsl:import href="b.xsl"/><xsl:import href="a.xsl"/><xsl:include href="inc.xsl"/>
+			<xsl:template match="/doc"><out><xsl:apply-templates/></out></xsl:template>
+			<xsl:template match="x" priority="2">main(<xsl:apply-imports/>)</xsl:template>
+			<xsl:template match="*">wrong</xsl:template>` + end,
+		"inc.xsl": xslHead + `<xsl:template match="z" priority="3">inc(<xsl:apply-imports/>)</xsl:template>
+			<xsl:template match="w">1<xsl:next-match/></xsl:template>
+			<xsl:template match="w">2<xsl:next-match/></xsl:template>` + end,
+		"a.xsl": xslHead + `<xsl:import href="a1.xsl"/>
+			<xsl:template match="x" priority="5">a(<xsl:apply-imports/>)</xsl:template>` + end,
+		"a1.xsl": xslHead + `<xsl:template match="x[@none]">wrong</xsl:template>` + end,
+		"b.xsl":  xslHead + `<xsl:template match="x|z">b(<xsl:apply-imports/>)</xsl:template>` + end,
+	}
+	// b.xsl has a lower precedence than a.xsl, but a.xsl does not import it.
+	got := transformFiles(t, files, `<doc><x>X</x><z>Z</z><w>W</w></doc>`)
+	if want := "<out xmlns:p=\"urn:p\">main(a(X))inc(b(Z))21wrong</out>"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestOverriddenGlobalParam(t *testing.T) {
+	got := transformFiles(t, map[string]string{
+		"main.xsl": xslHead + `<xsl:import href="a.xsl"/><xsl:param name="p" select="'main'"/>
+			<xsl:template match="/"><out><xsl:value-of select="$p"/></out></xsl:template></xsl:stylesheet>`,
+		"a.xsl": xslHead + `<xsl:param name="p" required="yes"/></xsl:stylesheet>`,
+	}, `<x/>`)
+	if want := "<out xmlns:p=\"urn:p\">main</out>"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

@@ -122,6 +122,7 @@ type TemplateParam struct {
 	Children []Instruction
 	As       *SequenceType // optional type declaration (as attribute)
 	Tunnel   string        // expanded name of a tunnel parameter, otherwise ""
+	Required bool          // required="yes"
 }
 
 // TemplateBody represents the body of an xsl:template.
@@ -131,6 +132,7 @@ type TemplateBody struct {
 	Instructions []Instruction   // compiled instruction tree (after params)
 	As           *SequenceType   // optional return type declaration (as attribute)
 	BaseURI      string          // static base URI of the declaration
+	importsFrom  int             // lowest precedence of the modules that the declaring module imports
 }
 
 // --------------------------------------------------------------------------
@@ -423,88 +425,70 @@ func (m *Mode) searchChain(node goxml.XMLNode, ctx *MatchContext, bestRule *Rule
 	return bestRule, nil
 }
 
-// GetNextRule returns the next matching rule after currentRule (lower rank).
-// Used for xsl:next-match.
+// GetNextRule returns the rule for xsl:next-match: the best matching rule that
+// comes after currentRule in the order of precedence, priority and declaration.
 func (m *Mode) GetNextRule(node goxml.XMLNode, ctx *MatchContext, currentRule *Rule) (*Rule, error) {
 	if !m.rankComputed {
 		m.ComputeRankings()
 	}
+	return m.bestRule(node, ctx, func(r *Rule) bool {
+		cmp := r.compareRank(currentRule)
+		return cmp < 0 || cmp == 0 && r.Sequence < currentRule.Sequence
+	}), nil
+}
 
-	var bestRule *Rule
-	var err error
-
-	searchNext := func(chain *ruleChain) error {
-		head := chain.head
-		for head != nil {
-			// Skip rules with rank >= currentRule
-			if head.compareRank(currentRule) >= 0 {
-				if head == currentRule || head.Sequence == currentRule.Sequence {
-					head = head.next
-					continue
-				}
-				if head.compareRank(currentRule) > 0 {
-					head = head.next
-					continue
-				}
-			}
-			// This rule has lower rank than currentRule
-			if bestRule != nil && head.compareRank(bestRule) < 0 {
-				break
-			}
-			if head.Matches(node, ctx) {
-				if bestRule == nil || head.compareRank(bestRule) > 0 {
-					bestRule = head
-				}
-			}
-			head = head.next
-		}
-		return nil
+// getImportedRule returns the rule for xsl:apply-imports: the best matching
+// rule from the modules that the module of currentRule imports.
+func (m *Mode) getImportedRule(node goxml.XMLNode, ctx *MatchContext, currentRule *Rule) *Rule {
+	if !m.rankComputed {
+		m.ComputeRankings()
 	}
+	return m.bestRule(node, ctx, func(r *Rule) bool {
+		return r.Precedence >= currentRule.Template.importsFrom && r.Precedence < currentRule.Precedence
+	})
+}
 
-	switch node := node.(type) {
+// bestRule returns the best matching rule among the eligible ones, or nil. Of
+// several rules with the same rank, the last one in declaration order wins.
+func (m *Mode) bestRule(node goxml.XMLNode, ctx *MatchContext, eligible func(*Rule) bool) *Rule {
+	var best *Rule
+	search := func(chain *ruleChain) {
+		if chain == nil {
+			return
+		}
+		for r := chain.head; r != nil; r = r.next {
+			if best != nil {
+				cmp := r.compareRank(best)
+				if cmp < 0 {
+					return // the rest of the chain has a lower rank
+				}
+				if cmp == 0 && (r.Sequence < best.Sequence || r.Sequence == best.Sequence && r.Part <= best.Part) {
+					continue
+				}
+			}
+			if eligible(r) && r.Matches(node, ctx) {
+				best = r
+			}
+		}
+	}
+	switch n := node.(type) {
 	case *goxml.XMLDocument:
-		if err = searchNext(m.documentChain); err != nil {
-			return nil, err
-		}
+		search(m.documentChain)
 	case *goxml.Element:
-		n := node
-		if chain, ok := m.namedElementChains[n.Name]; ok {
-			if err = searchNext(chain); err != nil {
-				return nil, err
-			}
-		}
-		if err = searchNext(m.unnamedElementChain); err != nil {
-			return nil, err
-		}
+		search(m.namedElementChains[n.Name])
+		search(m.unnamedElementChain)
 	case *goxml.Attribute:
-		n := node
-		if chain, ok := m.namedAttributeChains[n.Name]; ok {
-			if err = searchNext(chain); err != nil {
-				return nil, err
-			}
-		}
-		if err = searchNext(m.unnamedAttributeChain); err != nil {
-			return nil, err
-		}
+		search(m.namedAttributeChains[n.Name])
+		search(m.unnamedAttributeChain)
 	case goxml.CharData:
-		if err = searchNext(m.textChain); err != nil {
-			return nil, err
-		}
+		search(m.textChain)
 	case goxml.Comment:
-		if err = searchNext(m.commentChain); err != nil {
-			return nil, err
-		}
+		search(m.commentChain)
 	case goxml.ProcInst:
-		if err = searchNext(m.piChain); err != nil {
-			return nil, err
-		}
+		search(m.piChain)
 	}
-
-	if err = searchNext(m.genericChain); err != nil {
-		return nil, err
-	}
-
-	return bestRule, nil
+	search(m.genericChain)
+	return best
 }
 
 func (m *Mode) reportAmbiguity(rule1, rule2 *Rule) error {

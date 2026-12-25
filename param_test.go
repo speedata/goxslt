@@ -3,6 +3,9 @@ package goxslt
 import (
 	"strings"
 	"testing"
+
+	"github.com/speedata/goxml"
+	"github.com/speedata/goxpath"
 )
 
 // Content of xsl:param and xsl:with-param is a document node without "as",
@@ -46,6 +49,53 @@ func TestParamContent(t *testing.T) {
 		got, _, _ = strings.Cut(got, "</out>")
 		if got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestRequiredParam(t *testing.T) {
+	const param = `<xsl:param name="p" required="yes"/>`
+	const named = `<xsl:template name="t">` + param + `<xsl:value-of select="$p"/></xsl:template>`
+	const matching = `<xsl:template match="doc">` + param + `<xsl:value-of select="$p"/></xsl:template>`
+	root := func(body string) string { return `<xsl:template match="/">` + body + `</xsl:template>` }
+	withP := TransformOptions{Parameters: map[string]goxpath.Sequence{"p": {"v"}}}
+	for _, tc := range []struct {
+		name, body string
+		opts       TransformOptions
+		want       string // result, or error code
+	}{
+		{"call-template", named + root(`<xsl:call-template name="t"><xsl:with-param name="p" select="'v'"/></xsl:call-template>`), TransformOptions{}, "v"},
+		{"call-template without", named + root(`<xsl:call-template name="t"/>`), TransformOptions{}, "XTSE0690"},
+		{"apply-templates", matching + root(`<xsl:apply-templates><xsl:with-param name="p" select="'v'"/></xsl:apply-templates>`), TransformOptions{}, "v"},
+		{"apply-templates without", matching, TransformOptions{}, "XTDE0700"},
+		{"tunnel", `<xsl:template name="t"><xsl:param name="p" required="yes" tunnel="yes"/></xsl:template>` + root(`<xsl:call-template name="t"/>`), TransformOptions{}, "XTDE0700"},
+		{"global", param + root(`<xsl:value-of select="$p"/>`), withP, "v"},
+		{"global without", param, TransformOptions{}, "XTDE0050"},
+		{"initial template", named, TransformOptions{InitialTemplate: "t"}, "XTDE0060"},
+		{"initial template with default", `<xsl:template name="t"><xsl:param name="p" select="'d'"/><xsl:value-of select="$p"/></xsl:template>`, TransformOptions{InitialTemplate: "t"}, "d"},
+		{"default value", `<xsl:param name="p" required="yes" select="1"/>`, TransformOptions{}, "XTSE0010"},
+	} {
+		style, err := goxml.Parse(strings.NewReader(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">` + tc.body + `</xsl:stylesheet>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := goxml.Parse(strings.NewReader(`<doc/>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		ss, err := Compile(style)
+		if err == nil {
+			var res *TransformResult
+			if res, err = TransformWithOptions(ss, doc, tc.opts); err == nil {
+				got = SerializeResult(res.Document)
+			}
+		}
+		if err != nil {
+			got, _, _ = strings.Cut(err.Error(), ":")
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %q (error %v), want %q", tc.name, got, err, tc.want)
 		}
 	}
 }
