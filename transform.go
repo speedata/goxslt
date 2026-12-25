@@ -273,6 +273,65 @@ type TransformContext struct {
 	buildingKeyIndex   map[string]bool                   // guards against recursive key index building
 	CurrentRule        *Rule                             // currently executing template rule (for xsl:next-match)
 	globalVars         map[string]goxpath.Sequence       // values of global variables and params (for attribute sets)
+	simpleContent      *simpleContentSink                // non-nil while a simple content constructor collects its items
+}
+
+// simpleContentSink records which children of a simple content fragment are
+// atomic values. Adjacent text nodes merge into one item, atomic values stay
+// separate items, so that the separator goes between the right items
+// (XSLT 3.0 §5.7.2).
+type simpleContentSink struct {
+	doc    *goxml.XMLDocument
+	atomic map[int]bool // child index → child is an atomic value
+}
+
+// appendAtomic writes an atomic value to the current output as text. Inside a
+// simple content constructor the value is marked as a separate item.
+func (ctx *TransformContext) appendAtomic(text string) {
+	out := ctx.output()
+	if sc := ctx.simpleContent; sc != nil && out == goxml.Appender(sc.doc) {
+		sc.atomic[len(sc.doc.Children())] = true
+	}
+	out.Append(goxml.CharData{Contents: text})
+}
+
+// evalSimpleContent runs a sequence constructor and builds the string value of
+// a simple content constructor: zero-length text nodes are dropped, adjacent
+// text nodes merge, and the remaining items are joined by sep.
+func (ctx *TransformContext) evalSimpleContent(children []Instruction, sep string) (string, error) {
+	fragDoc := &goxml.XMLDocument{}
+	saved := ctx.simpleContent
+	ctx.simpleContent = &simpleContentSink{doc: fragDoc, atomic: map[int]bool{}}
+	ctx.pushOutput(fragDoc)
+	defer func() {
+		ctx.popOutput()
+		ctx.simpleContent = saved
+	}()
+	for _, child := range children {
+		if err := child.Execute(ctx); err != nil {
+			return "", err
+		}
+	}
+	atomic := ctx.simpleContent.atomic
+	var items []string
+	inText := false // last item is a text node that may grow
+	for i, child := range fragDoc.Children() {
+		if cd, ok := child.(goxml.CharData); ok && !atomic[i] {
+			if cd.Contents == "" {
+				continue
+			}
+			if inText {
+				items[len(items)-1] += cd.Contents
+			} else {
+				items = append(items, cd.Contents)
+				inText = true
+			}
+			continue
+		}
+		inText = false
+		items = append(items, nodeStringValue(child))
+	}
+	return strings.Join(items, sep), nil
 }
 
 // keyIndex holds a pre-built index mapping string key values to matching nodes
@@ -765,22 +824,20 @@ func (instr *XSLValueOf) Execute(ctx *TransformContext) error {
 		if err != nil {
 			return fmt.Errorf("xsl:value-of select='%s': %w", instr.Select, err)
 		}
-		text = result.StringvalueJoin(instr.Separator)
+		sep := " "
+		if instr.Separator != nil {
+			sep = *instr.Separator
+		}
+		text = result.StringvalueJoin(sep)
 	} else if len(instr.Children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return err
-			}
+		sep := ""
+		if instr.Separator != nil {
+			sep = *instr.Separator
 		}
-		ctx.popOutput()
-		var sb strings.Builder
-		for _, child := range fragDoc.Children() {
-			sb.WriteString(nodeStringValue(child))
+		var err error
+		if text, err = ctx.evalSimpleContent(instr.Children, sep); err != nil {
+			return err
 		}
-		text = sb.String()
 	}
 	if text != "" {
 		ctx.output().Append(goxml.CharData{Contents: text})
@@ -1473,7 +1530,7 @@ func (instr *XSLCopyOf) Execute(ctx *TransformContext) error {
 		case goxml.XMLNode:
 			ctx.output().Append(n)
 		case string:
-			ctx.output().Append(goxml.CharData{Contents: n})
+			ctx.appendAtomic(n)
 		}
 	}
 	return nil
@@ -1493,7 +1550,7 @@ func (instr *XSLSequence) Execute(ctx *TransformContext) error {
 		case goxml.XMLNode:
 			ctx.output().Append(n)
 		default:
-			ctx.output().Append(goxml.CharData{Contents: goxpath.ItemStringvalue(n)})
+			ctx.appendAtomic(goxpath.ItemStringvalue(n))
 		}
 	}
 	return nil
@@ -2287,20 +2344,15 @@ func (instr *XSLAttribute) Execute(ctx *TransformContext) error {
 		}
 		value = result.StringvalueJoin(sep)
 	} else if len(instr.Children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return err
+		sep := ""
+		if instr.Separator != nil {
+			if sep, err = ctx.evalAVT(*instr.Separator); err != nil {
+				return fmt.Errorf("xsl:attribute separator: %w", err)
 			}
 		}
-		ctx.popOutput()
-		var sb strings.Builder
-		for _, child := range fragDoc.Children() {
-			sb.WriteString(nodeStringValue(child))
+		if value, err = ctx.evalSimpleContent(instr.Children, sep); err != nil {
+			return err
 		}
-		value = sb.String()
 	}
 
 	output := ctx.output()
@@ -2423,7 +2475,7 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 			if node, ok := item.(goxml.XMLNode); ok {
 				ctx.output().Append(node)
 			} else {
-				ctx.output().Append(goxml.CharData{Contents: fmt.Sprintf("%v", item)})
+				ctx.appendAtomic(fmt.Sprintf("%v", item))
 			}
 		}
 		return nil

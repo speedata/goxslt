@@ -2993,3 +2993,26 @@ func TestExpandTextLocalOverride(t *testing.T) {
 		t.Errorf("expected expand-text=no to disable TVT, got %s", result)
 	}
 }
+
+// In a simple content constructor (§5.7.2) adjacent text nodes merge and the
+// separator goes between the remaining items. Its default is a single space
+// with select and the empty string with a sequence constructor.
+func TestSimpleContentSeparator(t *testing.T) {
+	result := runXSLT(t, `<doc/>`,
+		`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/">
+    <out>
+      <xsl:attribute name="a" separator="-"><xsl:sequence select="1, 2, 3"/></xsl:attribute>
+      <xsl:attribute name="b"><xsl:sequence select="1, 2, 3"/></xsl:attribute>
+      <xsl:attribute name="c" select="1, 2, 3"/>
+      <xsl:attribute name="d" separator="-"><xsl:value-of select="1"/><xsl:text>2</xsl:text><xsl:sequence select="3"/></xsl:attribute>
+      <xsl:value-of separator="+"><xsl:sequence select="'x', 'y'"/><xsl:text/></xsl:value-of>
+    </out>
+  </xsl:template>
+</xsl:stylesheet>`)
+	for _, want := range []string{`a="1-2-3"`, `b="123"`, `c="1 2 3"`, `d="12-3"`, `>x+y</out>`} {
+		if !strings.Contains(result, want) {
+			t.Errorf("missing %s in %s", want, result)
+		}
+	}
+}

@@ -860,10 +860,11 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 				return nil, err
 			}
 		}
-		sep := " " // XSLT 2.0+ default separator
+		var sep *string
 		for _, attr := range elt.Attributes() {
-			if attr.Name == "separator" {
-				sep = attr.Value
+			if attr.Name == "separator" && attr.Namespace == "" {
+				v := attr.Value
+				sep = &v
 				break
 			}
 		}

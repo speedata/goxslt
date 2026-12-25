@@ -49,7 +49,7 @@ type LiteralText struct {
 type XSLValueOf struct {
 	Select    string        // XPath expression (optional if Children is set)
 	Children  []Instruction // sequence constructor (used when Select is empty)
-	Separator string        // item separator (default: single space in XSLT 2.0+)
+	Separator *string       // item separator; nil: a single space with select, "" with content
 }
 
 // XSLApplyTemplates selects nodes via an XPath expression and applies
