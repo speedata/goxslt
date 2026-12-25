@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/speedata/goxml v1.0.13
-	github.com/speedata/goxpath v1.0.23
+	github.com/speedata/goxpath v1.0.24
 	github.com/speedata/optionparser v1.2.1
 	golang.org/x/text v0.40.0
 )
