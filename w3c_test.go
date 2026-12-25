@@ -452,7 +452,6 @@ var w3cTestSets = map[string]w3cTestSetConfig{
 			"result-document-1137",
 			"result-document-1139", "result-document-1140", "result-document-1141",
 			"result-document-1142", "result-document-1143", "result-document-1144",
-			"result-document-1407",
 			"result-document-1502",
 		},
 	},
@@ -739,7 +738,6 @@ var w3cTestSets = map[string]w3cTestSetConfig{
 			"output-0280", "output-0281",
 			"output-0282", "output-0283",
 			"output-0602c",
-			"output-0707",
 		},
 	},
 	"import": {
@@ -848,10 +846,16 @@ type w3cInitMode struct {
 
 // w3cInitialOptions sets the initial template or the initial mode and match
 // selection of a test case in opts. The match selection is evaluated against
-// the source document.
-func w3cInitialOptions(opts *TransformOptions, test w3cTest, sourceDoc *goxml.XMLDocument) error {
+// the source document. A test case without source document, initial template
+// and initial mode starts with the template xsl:initial-template, if the
+// stylesheet has one (XSLT 3.0 §2.3).
+func w3cInitialOptions(opts *TransformOptions, test w3cTest, sourceDoc *goxml.XMLDocument, hasSource bool, ss *Stylesheet) error {
 	if test.InitialTemplate != nil {
 		opts.InitialTemplate = test.InitialTemplate.Name
+	} else if !hasSource && test.InitialMode == nil {
+		if _, ok := ss.NamedTemplates["xsl:initial-template"]; ok {
+			opts.InitialTemplate = "xsl:initial-template"
+		}
 	}
 	if im := test.InitialMode; im != nil {
 		opts.InitialMode = im.Name
@@ -910,7 +914,7 @@ var w3cWhitespaceInsensitive = map[string]bool{
 	"function-1701": true, "type-functions-0401": true,
 	"on-non-empty-004": true, "on-non-empty-005": true,
 	"embedded-stylesheet-013": true,
-	"sf-snapshot-0201": true, "sf-snapshot-0202": true, "sf-snapshot-0203": true,
+	"sf-snapshot-0201":        true, "sf-snapshot-0202": true, "sf-snapshot-0203": true,
 	"sf-snapshot-0204": true, "sf-snapshot-0205": true, "sf-snapshot-0206": true,
 	"sf-snapshot-0207": true, "sf-snapshot-0208": true, "sf-snapshot-0209": true,
 	"si-iterate-098": true, "namespace-2606": true, "node-1601": true,
@@ -1044,6 +1048,7 @@ func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironm
 
 	// Resolve source XML.
 	sourceXML, err := w3cResolveSource(tc, envMap, baseDir)
+	hasSource := err == nil
 	if err != nil {
 		// Some tests (like json-to-xml) have no source document.
 		// Provide an empty document in that case.
@@ -1083,7 +1088,7 @@ func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironm
 
 	// Build transform options with parameters.
 	opts := TransformOptions{}
-	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc); err != nil {
+	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc, hasSource, ss); err != nil {
 		t.Fatal(err)
 	}
 	if len(tc.Test.Params) > 0 {
@@ -1240,6 +1245,7 @@ func w3cCheckAnyOf(t *testing.T, ao w3cAnyOf, got string, baseDir string) {
 		np := &goxpath.Parser{Ctx: goxpath.NewContext(doc)}
 		np.Ctx.SetContextSequence(goxpath.Sequence{doc})
 		np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
+		np.SetVariable("result", goxpath.Sequence{doc})
 		seq, err := np.Evaluate(a.XPath)
 		if err != nil {
 			continue
@@ -1344,6 +1350,7 @@ func w3cCheckAssert(t *testing.T, a w3cAssert, got string) {
 	np.Ctx.SetContextSequence(goxpath.Sequence{doc})
 	// Register common namespaces used in W3C test assertions.
 	np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
+	np.SetVariable("result", goxpath.Sequence{doc})
 	seq, err := np.Evaluate(a.XPath)
 	if err != nil {
 		t.Fatalf("evaluating assert XPath %q: %v", a.XPath, err)

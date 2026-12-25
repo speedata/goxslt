@@ -458,6 +458,7 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 	requireError := w3cRequiresError(tc.Result)
 
 	sourceXML, err := w3cResolveSource(tc, envMap, baseDir)
+	hasSource := err == nil
 	if err != nil {
 		sourceXML = "<empty/>"
 	}
@@ -491,7 +492,7 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 	}
 
 	opts := TransformOptions{}
-	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc); err != nil {
+	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc, hasSource, ss); err != nil {
 		return surveyResult{Status: "FAIL", Error: "initial-mode: " + err.Error()}
 	}
 	if len(tc.Test.Params) > 0 {
@@ -629,6 +630,7 @@ func surveyCheckAssert(a w3cAssert, got string) (bool, string) {
 	np := &goxpath.Parser{Ctx: goxpath.NewContext(doc)}
 	np.Ctx.SetContextSequence(goxpath.Sequence{doc})
 	np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
+	np.SetVariable("result", goxpath.Sequence{doc})
 	seq, err := np.Evaluate(a.XPath)
 	if err != nil {
 		return false, "assert eval: " + err.Error()
@@ -661,6 +663,7 @@ func surveyCheckAnyOf(ao w3cAnyOf, got string, baseDir string) (bool, string) {
 		np := &goxpath.Parser{Ctx: goxpath.NewContext(doc)}
 		np.Ctx.SetContextSequence(goxpath.Sequence{doc})
 		np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
+		np.SetVariable("result", goxpath.Sequence{doc})
 		seq, err := np.Evaluate(a.XPath)
 		if err != nil {
 			continue
