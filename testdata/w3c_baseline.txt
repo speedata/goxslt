@@ -160,6 +160,7 @@ attr/match/match-046
 attr/match/match-047
 attr/match/match-048
 attr/match/match-049
+attr/match/match-050
 attr/match/match-051
 attr/match/match-058
 attr/match/match-059
@@ -364,6 +365,7 @@ attr/select/select-2012
 attr/select/select-2013
 attr/select/select-2014
 attr/select/select-2015
+attr/select/select-2016
 attr/select/select-2017
 attr/select/select-2018
 attr/select/select-2021
@@ -382,6 +384,7 @@ attr/select/select-2033
 attr/select/select-2034
 attr/select/select-2035
 attr/select/select-2036
+attr/select/select-2037
 attr/select/select-2038
 attr/select/select-2039
 attr/select/select-2101
@@ -668,6 +671,10 @@ decl/function/function-1015
 decl/function/function-1017
 decl/function/function-1018
 decl/function/function-1019
+decl/function/function-1027
+decl/function/function-1028
+decl/function/function-1029
+decl/function/function-1030
 decl/function/function-1032
 decl/function/function-1033
 decl/function/function-1035
@@ -1066,6 +1073,10 @@ expr/expression/expression-0501
 expr/expression/expression-0601
 expr/expression/expression-0701
 expr/expression/expression-0702
+expr/expression/expression-0801
+expr/expression/expression-0802
+expr/expression/expression-0803
+expr/expression/expression-0804
 expr/expression/expression-0901
 expr/expression/expression-0902
 expr/expression/expression-0903
@@ -1723,7 +1734,6 @@ fn/key/key-091
 fn/key/key-092
 fn/key/key-094
 fn/key/key-095
-fn/key/key-096
 fn/key/key-099
 fn/load-xquery-module/load-xquery-module-001
 fn/load-xquery-module/load-xquery-module-002
@@ -1829,6 +1839,7 @@ fn/position/position-1701
 fn/position/position-1702
 fn/position/position-1703
 fn/position/position-1901
+fn/position/position-2101
 fn/position/position-2402
 fn/position/position-2501
 fn/position/position-2601
@@ -2171,6 +2182,7 @@ insn/copy/copy-3701
 insn/copy/copy-3702
 insn/copy/copy-3801
 insn/copy/copy-3802
+insn/copy/copy-3803
 insn/copy/copy-3804
 insn/copy/copy-3901
 insn/copy/copy-4001
@@ -2178,6 +2190,7 @@ insn/copy/copy-4201
 insn/copy/copy-4301
 insn/copy/copy-4302
 insn/copy/copy-4303
+insn/copy/copy-4304
 insn/copy/copy-4305
 insn/copy/copy-4306
 insn/copy/copy-4801
@@ -2190,6 +2203,8 @@ insn/element/element-0101
 insn/element/element-0103
 insn/element/element-0104
 insn/element/element-0105
+insn/element/element-0106
+insn/element/element-0107
 insn/element/element-0108
 insn/element/element-0201
 insn/element/element-0302
@@ -2244,6 +2259,7 @@ insn/iterate/iterate-023
 insn/iterate/iterate-024
 insn/iterate/iterate-030
 insn/iterate/iterate-033
+insn/iterate/iterate-034
 insn/iterate/iterate-035
 insn/iterate/iterate-038
 insn/iterate/iterate-040
@@ -2396,6 +2412,7 @@ insn/number/number-0601
 insn/number/number-0603
 insn/number/number-0701
 insn/number/number-0801
+insn/number/number-0818
 insn/number/number-1001
 insn/number/number-1004
 insn/number/number-1005
@@ -2687,6 +2704,8 @@ insn/sort/sort-047
 insn/sort/sort-048
 insn/sort/sort-049
 insn/sort/sort-050
+insn/sort/sort-052
+insn/sort/sort-053
 insn/sort/sort-054
 insn/sort/sort-055
 insn/sort/sort-056
@@ -2751,10 +2770,14 @@ insn/xsl-document/xsl-document-0203
 insn/xsl-document/xsl-document-0302
 insn/xsl-document/xsl-document-0401
 insn/xsl-document/xsl-document-0403
+insn/xsl-document/xsl-document-0404
 insn/xsl-document/xsl-document-0501
+insn/xsl-document/xsl-document-0601
 insn/xsl-document/xsl-document-0603
 insn/xsl-document/xsl-document-0604
 insn/xsl-document/xsl-document-0605
+insn/xsl-document/xsl-document-0701
+insn/xsl-document/xsl-document-0801
 misc/bug/bug-0101
 misc/bug/bug-0201
 misc/bug/bug-0401
@@ -4701,6 +4724,7 @@ type/namespace/namespace-5401
 type/namespace/namespace-5501
 type/namespace/namespace-5903
 type/namespace/namespace-6001
+type/namespace/namespace-6201
 type/node/node-0101
 type/node/node-0201
 type/node/node-0401
