@@ -229,9 +229,12 @@ func init() {
 			// Simplified: serialize nodes to XML string.
 			var sb strings.Builder
 			for _, item := range args[0] {
-				switch item.(type) {
-				case *goxml.XMLDocument, *goxml.Element, goxml.CharData, goxml.Comment, goxml.ProcInst:
-					serializeNode(&sb, item.(goxml.XMLNode), 0, "", make(map[string]bool))
+				switch n := item.(type) {
+				case *goxml.XMLDocument, goxml.CharData, goxml.Comment, goxml.ProcInst:
+					serializeNode(&sb, n.(goxml.XMLNode), 0, "", goxml.NewNamespaceScope(nil))
+				case *goxml.Element:
+					// Declare the namespaces the element inherits from its ancestors.
+					serializeNode(&sb, n, 0, "", goxml.NewNamespaceScope(n.Parent))
 				default:
 					sb.WriteString(goxpath.ItemStringvalue(item))
 				}
@@ -3136,7 +3139,7 @@ func (tc *TransformContext) registerUnparsedTextFunction() {
 // SerializeResult converts a result document to an XML string.
 func SerializeResult(doc *goxml.XMLDocument) string {
 	var sb strings.Builder
-	serializeNode(&sb, doc, 0, "", make(map[string]bool))
+	serializeNode(&sb, doc, 0, "", goxml.NewNamespaceScope(nil))
 	return sb.String()
 }
 
@@ -3153,7 +3156,7 @@ func SerializeWithOutput(doc *goxml.XMLDocument, output OutputProperties) string
 	if output.Indent {
 		indent = "  "
 	}
-	serializeNode(&sb, doc, 0, indent, make(map[string]bool))
+	serializeNode(&sb, doc, 0, indent, goxml.NewNamespaceScope(nil))
 	return sb.String()
 }
 
@@ -3161,21 +3164,21 @@ func SerializeWithOutput(doc *goxml.XMLDocument, output OutputProperties) string
 // empty indentStr produces compact output without any added whitespace.
 func SerializeIndent(doc *goxml.XMLDocument, indentStr string) string {
 	var sb strings.Builder
-	serializeNode(&sb, doc, 0, indentStr, make(map[string]bool))
+	serializeNode(&sb, doc, 0, indentStr, goxml.NewNamespaceScope(nil))
 	return sb.String()
 }
 
 // serializeNode writes the XML representation of node to sb. An empty indent
 // string produces compact output without any added whitespace; otherwise each
 // node starts on its own line, indented by depth copies of indent.
-func serializeNode(sb *strings.Builder, node goxml.XMLNode, depth int, indent string, nsPrinted map[string]bool) {
+func serializeNode(sb *strings.Builder, node goxml.XMLNode, depth int, indent string, scope goxml.NamespaceScope) {
 	switch n := node.(type) {
 	case *goxml.XMLDocument:
 		for _, child := range n.Children() {
-			serializeNode(sb, child, depth, indent, nsPrinted)
+			serializeNode(sb, child, depth, indent, scope)
 		}
 	case *goxml.Element:
-		serializeElement(sb, n, depth, indent, nsPrinted)
+		serializeElement(sb, n, depth, indent, scope)
 	case goxml.CharData:
 		sb.WriteString(goxml.EscapeText(n.Contents))
 	case goxml.Comment:
@@ -3197,7 +3200,7 @@ func serializeNode(sb *strings.Builder, node goxml.XMLNode, depth int, indent st
 	}
 }
 
-func serializeElement(sb *strings.Builder, elt *goxml.Element, depth int, indent string, nsPrinted map[string]bool) {
+func serializeElement(sb *strings.Builder, elt *goxml.Element, depth int, indent string, scope goxml.NamespaceScope) {
 	compact := indent == ""
 	children := elt.Children()
 
@@ -3205,35 +3208,13 @@ func serializeElement(sb *strings.Builder, elt *goxml.Element, depth int, indent
 	// one line.
 	textOnly := !compact && len(children) == 1 && isCharData(children[0])
 
+	tag, inner := elt.StartTag(scope)
+	name := tag.Name
+	attrs := append(slices.Clip(tag.Namespaces), tag.Attributes...)
+
 	writeIndent(sb, depth, indent)
 	sb.WriteByte('<')
-	name := elt.Name
-	if elt.Prefix != "" {
-		name = elt.Prefix + ":" + name
-	}
 	sb.WriteString(name)
-
-	// Collect namespace declarations that haven't been printed yet (sorted).
-	type nsDecl struct{ attr, uri string }
-	var nsDecls []nsDecl
-	nsPrefixes := make([]string, 0, len(elt.Namespaces))
-	for prefix := range elt.Namespaces {
-		nsPrefixes = append(nsPrefixes, prefix)
-	}
-	sort.Strings(nsPrefixes)
-	for _, prefix := range nsPrefixes {
-		uri := elt.Namespaces[prefix]
-		if _, ok := nsPrinted[uri]; !ok {
-			nsPrinted[uri] = true
-			nsAttr := "xmlns"
-			if prefix != "" {
-				nsAttr = "xmlns:" + prefix
-			}
-			nsDecls = append(nsDecls, nsDecl{nsAttr, uri})
-		}
-	}
-
-	attrs := elt.Attributes()
 
 	// When indenting: if the element tag (name + attrs) exceeds 80 chars, put
 	// each attribute on its own line.
@@ -3241,11 +3222,8 @@ func serializeElement(sb *strings.Builder, elt *goxml.Element, depth int, indent
 	attrIndent := ""
 	if !compact {
 		totalLen := 0
-		for _, ns := range nsDecls {
-			totalLen += 1 + len(ns.attr) + 2 + len(ns.uri) + 1 // ' name="uri"'
-		}
 		for _, attr := range attrs {
-			totalLen += 1 + len(attr.Name) + 2 + len(goxml.EscapeAttr(attr.Value)) + 1
+			totalLen += 1 + len(attr.Name.Local) + 2 + len(goxml.EscapeAttr(attr.Value)) + 1 // ' name="value"'
 		}
 		const lineLimit = 80
 		multiLine = totalLen > 0 && (len(name)+1+totalLen) > lineLimit
@@ -3255,27 +3233,13 @@ func serializeElement(sb *strings.Builder, elt *goxml.Element, depth int, indent
 		}
 	}
 
-	first := true
-	for _, ns := range nsDecls {
-		if first || !multiLine {
+	for i, attr := range attrs {
+		if i == 0 || !multiLine {
 			sb.WriteByte(' ')
-			first = false
 		} else {
 			sb.WriteString(attrIndent)
 		}
-		sb.WriteString(ns.attr)
-		sb.WriteString("=\"")
-		sb.WriteString(goxml.EscapeAttr(ns.uri))
-		sb.WriteByte('"')
-	}
-	for _, attr := range attrs {
-		if first || !multiLine {
-			sb.WriteByte(' ')
-			first = false
-		} else {
-			sb.WriteString(attrIndent)
-		}
-		sb.WriteString(attr.Name)
+		sb.WriteString(attr.Name.Local)
 		sb.WriteString("=\"")
 		sb.WriteString(goxml.EscapeAttr(attr.Value))
 		sb.WriteByte('"')
@@ -3306,7 +3270,7 @@ func serializeElement(sb *strings.Builder, elt *goxml.Element, depth int, indent
 				}
 			}
 		}
-		serializeNode(sb, child, depth+1, indent, nsPrinted)
+		serializeNode(sb, child, depth+1, indent, inner)
 	}
 	writeIndent(sb, depth, indent)
 	sb.WriteString("</")
