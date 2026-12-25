@@ -119,6 +119,17 @@ func (p *NamespaceWildcardTest) MatchesNodeKind() NodeKind { return p.Kind }
 func (p *NamespaceWildcardTest) DefaultPriority() float64  { return -0.25 }
 
 // --------------------------------------------------------------------------
+// emptyPattern — a pattern that matches no node, such as child::attribute()
+// --------------------------------------------------------------------------
+
+type emptyPattern struct{}
+
+func (emptyPattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool { return false }
+func (emptyPattern) Fingerprint() string                                { return "" }
+func (emptyPattern) MatchesNodeKind() NodeKind                          { return NodeGeneric }
+func (emptyPattern) DefaultPriority() float64                           { return -0.5 }
+
+// --------------------------------------------------------------------------
 // LocalWildcardTest — *:local, a local name in any namespace
 // --------------------------------------------------------------------------
 

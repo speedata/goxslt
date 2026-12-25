@@ -47,23 +47,36 @@ func isXPathNameChar(ch byte) bool {
 // allModeRule stores a template rule declared with mode="#all" so it can be
 // retroactively added to modes that are created after the rule was compiled.
 type allModeRule struct {
-	pattern    Pattern
-	body       *TemplateBody
-	precedence int
-	priority   float64
-	seq        int
+	pattern     Pattern
+	body        *TemplateBody
+	precedence  int
+	priority    float64
+	hasPriority bool
+	seq         int
 }
 
 // addAllModeRules adds the templates with mode="#all" seen so far to mode.
 func (cc *compileContext) addAllModeRules(mode *Mode) {
 	for _, r := range cc.allModeRules {
-		if up, ok := r.pattern.(*UnionPattern); ok {
-			for i, sub := range up.Patterns {
-				mode.AddRule(sub, r.body, r.precedence, sub.DefaultPriority(), r.seq, i)
-			}
-		} else {
-			mode.AddRule(r.pattern, r.body, r.precedence, r.priority, r.seq, 0)
+		addTemplateRule(mode, r)
+	}
+}
+
+// addTemplateRule adds a template rule to mode. The alternatives of a union
+// pattern become rules of their own, with their own default priority unless
+// the template has a priority attribute.
+func addTemplateRule(mode *Mode, r allModeRule) {
+	up, ok := r.pattern.(*UnionPattern)
+	if !ok {
+		mode.AddRule(r.pattern, r.body, r.precedence, r.priority, r.seq, 0)
+		return
+	}
+	for i, sub := range up.Patterns {
+		priority := r.priority
+		if !r.hasPriority {
+			priority = sub.DefaultPriority()
 		}
+		mode.AddRule(sub, r.body, r.precedence, priority, r.seq, i)
 	}
 }
 
@@ -677,11 +690,13 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 		}
 
 		priority := pattern.DefaultPriority()
-		if p := attrValue(elt, "priority"); p != "" {
+		p := attrValue(elt, "priority")
+		if p != "" {
 			if _, err := fmt.Sscanf(p, "%f", &priority); err != nil {
 				return fmt.Errorf("XSLT: invalid priority '%s'", p)
 			}
 		}
+		rule := allModeRule{pattern, body, cc.precedence, priority, p != "", cc.seq}
 
 		// Multi-mode: mode="a b #default" registers the template in all listed modes.
 		modeNames := []string{""}
@@ -689,15 +704,7 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 			modeNames = strings.Fields(modeAttr)
 		}
 
-		addToMode := func(mode *Mode) {
-			if up, ok := pattern.(*UnionPattern); ok {
-				for i, sub := range up.Patterns {
-					mode.AddRule(sub, body, cc.precedence, sub.DefaultPriority(), cc.seq, i)
-				}
-			} else {
-				mode.AddRule(pattern, body, cc.precedence, priority, cc.seq, 0)
-			}
-		}
+		addToMode := func(mode *Mode) { addTemplateRule(mode, rule) }
 
 		for _, mn := range modeNames {
 			if mn == "#all" {
@@ -707,7 +714,7 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 				for _, m := range cc.ss.Modes {
 					addToMode(m)
 				}
-				cc.allModeRules = append(cc.allModeRules, allModeRule{pattern, body, cc.precedence, priority, cc.seq})
+				cc.allModeRules = append(cc.allModeRules, rule)
 				continue
 			}
 			if mn == "" || mn == "#default" || mn == "#unnamed" {
@@ -1866,6 +1873,12 @@ func parseMatchPattern(s string, namespaces map[string]string) (Pattern, error) 
 		return &NodeKindTest{Kind: NodeDocument}, nil
 	}
 
+	// A pattern with an axis other than child and attribute outside of the
+	// predicates: by definition, a node matches if it is in root(.)//(P).
+	if hasOtherAxis(s) {
+		return &XPathPattern{Expr: "root(.)//(" + s + ")", Namespaces: namespaces}, nil
+	}
+
 	// Path pattern: "a/b" or "a//b" (predicate-aware check).
 	// But skip if this is a simple EQName (Q{uri}name) where the '/' is inside the URI.
 	if containsTopLevel(s, '/') && !isEQNameOnly(s) {
@@ -1957,6 +1970,32 @@ func parseSimplePattern(s string, namespaces map[string]string) (Pattern, error)
 
 func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 	s = strings.TrimSpace(s)
+
+	// The child axis is the default, but it has no attributes and no
+	// document nodes.
+	if rest, ok := strings.CutPrefix(s, "child::"); ok {
+		pat, err := parseBasePattern(rest, namespaces)
+		if err != nil {
+			return nil, err
+		}
+		if k := pat.MatchesNodeKind(); k == NodeDocument || k == NodeAttribute {
+			return emptyPattern{}, nil
+		}
+		return pat, nil
+	}
+	if rest, ok := strings.CutPrefix(s, "attribute::"); ok {
+		rest = strings.TrimSpace(rest)
+		switch {
+		case rest == "node()":
+			return &WildcardTest{Kind: NodeAttribute}, nil
+		case strings.HasPrefix(rest, "attribute("):
+			return parseBasePattern(rest, namespaces)
+		case strings.HasSuffix(rest, ")"):
+			// Other kind tests select no attributes.
+			return emptyPattern{}, nil
+		}
+		return parseNameTest(rest, NodeAttribute, namespaces)
+	}
 
 	switch s {
 	case "*":
@@ -2086,6 +2125,38 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 	}
 
 	return nil, fmt.Errorf("unsupported match pattern: %s", s)
+}
+
+// hasOtherAxis reports whether the pattern s has an axis other than child and
+// attribute outside of predicates and string literals.
+func hasOtherAxis(s string) bool {
+	depth := 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '[':
+			depth++
+		case c == ']':
+			depth--
+		case depth == 0 && c == ':' && i+1 < len(s) && s[i+1] == ':':
+			start := i
+			for start > 0 && (s[start-1] >= 'a' && s[start-1] <= 'z' || s[start-1] == '-') {
+				start--
+			}
+			if axis := s[start:i]; axis != "child" && axis != "attribute" {
+				return true
+			}
+			i++
+		}
+	}
+	return false
 }
 
 // parseNameTest parses a name test of a pattern: *, *:local, prefix:*,
@@ -2682,7 +2753,8 @@ func stripStringLiteral(s string) (string, error) {
 
 // splitTopLevelKeyword splits s on a keyword (e.g. "union", "except", "intersect")
 // at the top level, where the keyword is surrounded by whitespace and not inside
-// brackets, parentheses, or string literals.
+// brackets, parentheses, or string literals. After a slash, the keyword is
+// a name test.
 func splitTopLevelKeyword(s string, keyword string) []string {
 	kw := " " + keyword + " "
 	var parts []string
@@ -2712,6 +2784,10 @@ func splitTopLevelKeyword(s string, keyword string) []string {
 			}
 		default:
 			if depth == 0 && i+len(kw) <= len(padded) && padded[i:i+len(kw)] == kw {
+				// After a slash the keyword is a name: "/ union /*" is /union/*.
+				if strings.HasSuffix(strings.TrimSpace(s[start:max(i-1, start)]), "/") {
+					continue
+				}
 				// i is offset by 1 from original s due to padding.
 				parts = append(parts, s[start:i-1])
 				start = i - 1 + len(kw) - 2 // skip keyword + spaces in original s
