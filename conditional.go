@@ -1,0 +1,237 @@
+package goxslt
+
+import (
+	"fmt"
+
+	"github.com/speedata/goxml"
+	"github.com/speedata/goxpath"
+)
+
+// Conditional content construction (XSLT 3.0 §8.4–8.6): xsl:on-empty,
+// xsl:on-non-empty and xsl:where-populated.
+
+// XSLConditionalContent is a sequence constructor that contains xsl:on-empty
+// or xsl:on-non-empty. compileChildren wraps such a sequence constructor in
+// one XSLConditionalContent, because the instructions can only be evaluated
+// together: first the ordinary instructions, then, depending on whether their
+// result is empty, the xsl:on-empty or the xsl:on-non-empty instructions.
+type XSLConditionalContent struct {
+	Children []Instruction
+
+	// snapshotVars is set if a variable binding follows an xsl:on-non-empty.
+	// Such an xsl:on-non-empty runs with the variables as they were at its
+	// position, not after all ordinary instructions.
+	snapshotVars bool
+}
+
+// wrapConditionalContent checks the placement of xsl:on-empty in a compiled
+// sequence constructor and wraps the sequence constructor in an
+// XSLConditionalContent if it contains xsl:on-empty or xsl:on-non-empty.
+func wrapConditionalContent(instructions []Instruction, parent *goxml.Element) ([]Instruction, error) {
+	conditional, snapshot := false, false
+	for i, instr := range instructions {
+		switch instr.(type) {
+		case *XSLOnEmpty:
+			if i != len(instructions)-1 {
+				return nil, fmt.Errorf("XTSE0010: xsl:on-empty must be the last instruction in a sequence constructor (line %d)", parent.Line)
+			}
+			conditional = true
+		case *XSLOnNonEmpty:
+			conditional = true
+		case *XSLVariable:
+			snapshot = snapshot || conditional
+		}
+	}
+	if !conditional {
+		return instructions, nil
+	}
+	return []Instruction{&XSLConditionalContent{Children: instructions, snapshotVars: snapshot}}, nil
+}
+
+// Execute evaluates the ordinary instructions into a temporary fragment. If
+// their result consists only of vacuous items, the result is that of
+// xsl:on-empty, if any. Otherwise it is the result of all instructions except
+// xsl:on-empty, in document order.
+func (instr *XSLConditionalContent) Execute(ctx *TransformContext) error {
+	starts := make([]int, len(instr.Children))
+	var snapshots map[int]*goxpath.Context
+	sink, err := ctx.collectItems(func(sink *itemSink) error {
+		for i, child := range instr.Children {
+			starts[i] = len(sink.doc.Children())
+			switch child.(type) {
+			case *XSLOnEmpty:
+				continue
+			case *XSLOnNonEmpty:
+				if instr.snapshotVars {
+					if snapshots == nil {
+						snapshots = make(map[int]*goxpath.Context)
+					}
+					snapshots[i] = goxpath.CopyContext(ctx.XPath.Ctx)
+				}
+				continue
+			}
+			if err := child.Execute(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	items := sink.doc.Children()
+
+	empty := true
+	for _, item := range items {
+		if !isVacuous(item) {
+			empty = false
+			break
+		}
+	}
+	if empty {
+		if oe, ok := instr.Children[len(instr.Children)-1].(*XSLOnEmpty); ok {
+			return oe.run(ctx)
+		}
+		return nil
+	}
+
+	for i, child := range instr.Children {
+		switch t := child.(type) {
+		case *XSLOnEmpty:
+			continue
+		case *XSLOnNonEmpty:
+			if err := t.runWith(ctx, snapshots[i]); err != nil {
+				return err
+			}
+			continue
+		}
+		end := len(items)
+		if i+1 < len(starts) {
+			end = starts[i+1]
+		}
+		for j := starts[i]; j < end; j++ {
+			ctx.transferItem(items[j], sink.atomic[j])
+		}
+	}
+	return nil
+}
+
+// isVacuous reports whether an item of a temporary fragment is vacuous for
+// xsl:on-empty and xsl:on-non-empty: a zero-length text node or string. Empty
+// document nodes never show up in the fragment, because their children are
+// spliced in.
+func isVacuous(item goxml.XMLNode) bool {
+	cd, ok := item.(goxml.CharData)
+	return ok && cd.Contents == ""
+}
+
+// isDeemedEmpty reports whether xsl:where-populated drops an item of a
+// temporary fragment: an element without children, or a text node, string,
+// attribute, comment or processing instruction whose string value is empty.
+func isDeemedEmpty(item goxml.XMLNode) bool {
+	switch t := item.(type) {
+	case goxml.CharData:
+		return t.Contents == ""
+	case *goxml.Element:
+		return len(t.Children()) == 0
+	case *goxml.Attribute:
+		return t.Value == ""
+	case goxml.Comment:
+		return t.Contents == ""
+	case goxml.ProcInst:
+		return len(t.Inst) == 0
+	}
+	return false
+}
+
+// run evaluates xsl:on-empty: its select expression or its content.
+func (instr *XSLOnEmpty) run(ctx *TransformContext) error {
+	return runSelectOrChildren(ctx, instr.Select, instr.Children)
+}
+
+// run evaluates xsl:on-non-empty: its select expression or its content.
+func (instr *XSLOnNonEmpty) run(ctx *TransformContext) error {
+	return runSelectOrChildren(ctx, instr.Select, instr.Children)
+}
+
+// runWith evaluates xsl:on-non-empty in the XPath context xpctx, if not nil.
+func (instr *XSLOnNonEmpty) runWith(ctx *TransformContext, xpctx *goxpath.Context) error {
+	if xpctx == nil {
+		return instr.run(ctx)
+	}
+	saved := ctx.XPath.Ctx
+	ctx.XPath.Ctx = xpctx
+	defer func() { ctx.XPath.Ctx = saved }()
+	return instr.run(ctx)
+}
+
+func runSelectOrChildren(ctx *TransformContext, sel string, children []Instruction) error {
+	if sel != "" {
+		return (&XSLSequence{Select: sel}).Execute(ctx)
+	}
+	for _, child := range children {
+		if err := child.Execute(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Execute runs xsl:on-empty outside a conditional sequence constructor. This
+// does not happen with compiled stylesheets: compileChildren wraps the
+// sequence constructor in an XSLConditionalContent.
+func (instr *XSLOnEmpty) Execute(ctx *TransformContext) error {
+	return instr.run(ctx)
+}
+
+// Execute runs xsl:on-non-empty outside a conditional sequence constructor,
+// see XSLOnEmpty.Execute.
+func (instr *XSLOnNonEmpty) Execute(ctx *TransformContext) error {
+	return instr.run(ctx)
+}
+
+// Execute evaluates the content of xsl:where-populated and drops the items
+// that are deemed empty.
+func (instr *XSLWherePopulated) Execute(ctx *TransformContext) error {
+	sink, err := ctx.collectItems(func(*itemSink) error {
+		for _, child := range instr.Children {
+			if err := child.Execute(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for j, item := range sink.doc.Children() {
+		if !isDeemedEmpty(item) {
+			ctx.transferItem(item, sink.atomic[j])
+		}
+	}
+	return nil
+}
+
+// transferItem appends an item of a temporary fragment to the current output.
+// Atomic values go through appendAtomic, so that adjacent ones are separated
+// again; namespace nodes become namespace bindings of an output element.
+func (ctx *TransformContext) transferItem(item goxml.XMLNode, atomic bool) {
+	if cd, ok := item.(goxml.CharData); ok {
+		if atomic {
+			ctx.appendAtomic(cd.Contents)
+		} else {
+			ctx.appendText(cd.Contents)
+		}
+		return
+	}
+	if ns, ok := item.(goxml.NamespaceNode); ok {
+		if elt, ok := ctx.output().(*goxml.Element); ok {
+			if elt.Namespaces == nil {
+				elt.Namespaces = make(map[string]string)
+			}
+			elt.Namespaces[ns.Prefix] = ns.URI
+			return
+		}
+	}
+	ctx.output().Append(item)
+}

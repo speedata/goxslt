@@ -273,7 +273,7 @@ type TransformContext struct {
 	buildingKeyIndex   map[string]bool                   // guards against recursive key index building
 	CurrentRule        *Rule                             // currently executing template rule (for xsl:next-match)
 	globalVars         map[string]goxpath.Sequence       // values of global variables and params (for attribute sets)
-	simpleContent      *simpleContentSink                // non-nil while a simple content constructor collects its items
+	itemSink           *itemSink                         // non-nil while a temporary fragment collects items
 	contentDocs        map[*goxml.XMLDocument]bool       // result documents: their content is node content (§5.7.1)
 	lastAtomic         map[goxml.Appender]atomicMark     // per node-content output: shape after its last atomic value
 }
@@ -307,13 +307,25 @@ func outputShape(out goxml.Appender) (n, tailLen int) {
 	return len(children), -1
 }
 
-// simpleContentSink records which children of a simple content fragment are
-// atomic values. Adjacent text nodes merge into one item, atomic values stay
-// separate items, so that the separator goes between the right items
-// (XSLT 3.0 §5.7.2).
-type simpleContentSink struct {
+// itemSink is a temporary fragment that stands for a sequence of items. It
+// records which of its children are atomic values, so that a simple content
+// constructor can tell item boundaries (XSLT 3.0 §5.7.2) and items moved on
+// to node content are separated again (§5.7.1).
+type itemSink struct {
 	doc    *goxml.XMLDocument
 	atomic map[int]bool // child index → child is an atomic value
+}
+
+// collectItems runs fn with a new item sink as the current output.
+func (ctx *TransformContext) collectItems(fn func(*itemSink) error) (*itemSink, error) {
+	sink := &itemSink{doc: &goxml.XMLDocument{}, atomic: map[int]bool{}}
+	saved := ctx.itemSink
+	ctx.itemSink = sink
+	ctx.pushOutput(sink.doc)
+	err := fn(sink)
+	ctx.popOutput()
+	ctx.itemSink = saved
+	return sink, err
 }
 
 // appendAtomic writes an atomic value to the current output as text. In the
@@ -322,7 +334,7 @@ type simpleContentSink struct {
 // the value is marked as a separate item instead.
 func (ctx *TransformContext) appendAtomic(text string) {
 	out := ctx.output()
-	if sc := ctx.simpleContent; sc != nil && out == goxml.Appender(sc.doc) {
+	if sc := ctx.itemSink; sc != nil && out == goxml.Appender(sc.doc) {
 		sc.atomic[len(sc.doc.Children())] = true
 	} else if ctx.isNodeContent(out) {
 		if m, ok := ctx.lastAtomic[out]; ok {
@@ -337,6 +349,20 @@ func (ctx *TransformContext) appendAtomic(text string) {
 		var m atomicMark
 		m.n, m.tailLen = outputShape(out)
 		ctx.lastAtomic[out] = m
+		return
+	}
+	out.Append(goxml.CharData{Contents: text})
+}
+
+// appendText writes a text node to the current output. A zero-length text
+// node separates atomic values (they are no longer adjacent), but is dropped
+// from node content (§5.7.1). A fragment that stands for a sequence keeps it.
+func (ctx *TransformContext) appendText(text string) {
+	out := ctx.output()
+	if ctx.lastAtomic != nil {
+		delete(ctx.lastAtomic, out)
+	}
+	if text == "" && ctx.isNodeContent(out) {
 		return
 	}
 	out.Append(goxml.CharData{Contents: text})
@@ -358,23 +384,21 @@ func (ctx *TransformContext) isNodeContent(out goxml.Appender) bool {
 // a simple content constructor: zero-length text nodes are dropped, adjacent
 // text nodes merge, and the remaining items are joined by sep.
 func (ctx *TransformContext) evalSimpleContent(children []Instruction, sep string) (string, error) {
-	fragDoc := &goxml.XMLDocument{}
-	saved := ctx.simpleContent
-	ctx.simpleContent = &simpleContentSink{doc: fragDoc, atomic: map[int]bool{}}
-	ctx.pushOutput(fragDoc)
-	defer func() {
-		ctx.popOutput()
-		ctx.simpleContent = saved
-	}()
-	for _, child := range children {
-		if err := child.Execute(ctx); err != nil {
-			return "", err
+	sink, err := ctx.collectItems(func(*itemSink) error {
+		for _, child := range children {
+			if err := child.Execute(ctx); err != nil {
+				return err
+			}
 		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
-	atomic := ctx.simpleContent.atomic
+	atomic := sink.atomic
 	var items []string
 	inText := false // last item is a text node that may grow
-	for i, child := range fragDoc.Children() {
+	for i, child := range sink.doc.Children() {
 		if cd, ok := child.(goxml.CharData); ok && !atomic[i] {
 			if cd.Contents == "" {
 				continue
@@ -863,7 +887,7 @@ func (instr *LiteralText) Execute(ctx *TransformContext) error {
 			return fmt.Errorf("text value template: %w", err)
 		}
 	}
-	ctx.output().Append(goxml.CharData{Contents: text})
+	ctx.appendText(text)
 	return nil
 }
 
@@ -876,7 +900,7 @@ func (instr *XSLText) Execute(ctx *TransformContext) error {
 			return fmt.Errorf("xsl:text value template: %w", err)
 		}
 	}
-	ctx.output().Append(goxml.CharData{Contents: text})
+	ctx.appendText(text)
 	return nil
 }
 
@@ -902,9 +926,7 @@ func (instr *XSLValueOf) Execute(ctx *TransformContext) error {
 			return err
 		}
 	}
-	if text != "" {
-		ctx.output().Append(goxml.CharData{Contents: text})
-	}
+	ctx.appendText(text)
 	return nil
 }
 
@@ -1508,6 +1530,33 @@ func (instr *XSLChoose) Execute(ctx *TransformContext) error {
 	return nil
 }
 
+// variableContent evaluates the sequence constructor of a variable. Without
+// "as" the value is a temporary tree: a document node whose content follows
+// the rules for node content (§5.7.1, §9.4). With "as" it is the sequence of
+// items, to be coerced by the caller.
+func (ctx *TransformContext) variableContent(children []Instruction, tree bool) (goxpath.Sequence, error) {
+	fragDoc := &goxml.XMLDocument{}
+	if tree {
+		ctx.contentDocs[fragDoc] = true
+		defer delete(ctx.contentDocs, fragDoc)
+	}
+	ctx.pushOutput(fragDoc)
+	defer ctx.popOutput()
+	for _, child := range children {
+		if err := child.Execute(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if tree {
+		return goxpath.Sequence{fragDoc}, nil
+	}
+	seq := make(goxpath.Sequence, 0, len(fragDoc.Children()))
+	for _, child := range fragDoc.Children() {
+		seq = append(seq, child)
+	}
+	return seq, nil
+}
+
 func (instr *XSLVariable) Execute(ctx *TransformContext) error {
 	var seq goxpath.Sequence
 	if instr.Select != "" {
@@ -1526,42 +1575,15 @@ func (instr *XSLVariable) Execute(ctx *TransformContext) error {
 			}
 			seq = goxpath.Sequence{m}
 		} else {
-			fragDoc := &goxml.XMLDocument{}
-			ctx.pushOutput(fragDoc)
-			if err := instr.Children[0].Execute(ctx); err != nil {
-				ctx.popOutput()
+			var err error
+			if seq, err = ctx.variableContent(instr.Children, instr.As == nil); err != nil {
 				return err
-			}
-			ctx.popOutput()
-			if instr.As != nil {
-				// With "as" type constraint: return the children as a sequence
-				// to be coerced, not the document wrapper (XSLT 2.0+ §9.4).
-				for _, child := range fragDoc.Children() {
-					seq = append(seq, child)
-				}
-			} else {
-				// Without "as": value is the document node (temporary tree).
-				seq = goxpath.Sequence{fragDoc}
 			}
 		}
 	} else if len(instr.Children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return err
-			}
-		}
-		ctx.popOutput()
-		if instr.As != nil {
-			// With "as" type constraint: return the children as a sequence.
-			for _, child := range fragDoc.Children() {
-				seq = append(seq, child)
-			}
-		} else {
-			// Without "as": value is the document node (temporary tree).
-			seq = goxpath.Sequence{fragDoc}
+		var err error
+		if seq, err = ctx.variableContent(instr.Children, instr.As == nil); err != nil {
+			return err
 		}
 	} else {
 		// Empty variable → empty string.
@@ -2198,53 +2220,6 @@ func (catch *XSLCatch) execute(ctx *TransformContext) error {
 		return nil
 	}
 	for _, child := range catch.Children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Execute implements xsl:where-populated: execute children into a temporary
-// document, include output only if non-empty.
-func (instr *XSLWherePopulated) Execute(ctx *TransformContext) error {
-	fragDoc := &goxml.XMLDocument{}
-	ctx.pushOutput(fragDoc)
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			ctx.popOutput()
-			return err
-		}
-	}
-	ctx.popOutput()
-
-	// Only append children if there is non-empty content.
-	children := fragDoc.Children()
-	if len(children) == 0 {
-		return nil
-	}
-	for _, child := range children {
-		ctx.output().Append(child)
-	}
-	return nil
-}
-
-// Execute implements xsl:on-empty. For now, this is a simplified version
-// that just executes the children (proper empty-detection requires parent context).
-func (instr *XSLOnEmpty) Execute(ctx *TransformContext) error {
-	// Simplified: always execute. Full implementation would check
-	// if the parent's output is empty.
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Execute implements xsl:on-non-empty. For now, this is a simplified version.
-func (instr *XSLOnNonEmpty) Execute(ctx *TransformContext) error {
-	for _, child := range instr.Children {
 		if err := child.Execute(ctx); err != nil {
 			return err
 		}

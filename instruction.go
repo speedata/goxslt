@@ -288,18 +288,23 @@ type XSLCatch struct {
 	Select   string        // optional select expression
 }
 
-// XSLWherePopulated executes children and includes output only if non-empty.
+// XSLWherePopulated evaluates its content and drops the items that are
+// deemed empty (XSLT 3.0 §8.6).
 type XSLWherePopulated struct {
 	Children []Instruction
 }
 
-// XSLOnEmpty provides fallback content when the parent sequence is empty.
+// XSLOnEmpty supplies the result of its sequence constructor if the other
+// instructions produce only vacuous items (§8.4). See XSLConditionalContent.
 type XSLOnEmpty struct {
+	Select   string
 	Children []Instruction
 }
 
-// XSLOnNonEmpty provides content only when the parent sequence is non-empty.
+// XSLOnNonEmpty contributes to the result only if the other instructions
+// produce a non-vacuous item (§8.5). See XSLConditionalContent.
 type XSLOnNonEmpty struct {
+	Select   string
 	Children []Instruction
 }
 

@@ -776,7 +776,7 @@ func compileChildren(parent *goxml.Element, expandText bool, namespaces ...map[s
 		}
 	}
 
-	return instructions, nil
+	return wrapConditionalContent(instructions, parent)
 }
 
 func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[string]string) (Instruction, error) {
@@ -1135,21 +1135,20 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		}
 		return &XSLWherePopulated{Children: children}, nil
 
-	case "on-empty":
-		// Fallback content when parent produces empty output.
+	case "on-empty", "on-non-empty":
+		// Evaluated by the enclosing XSLConditionalContent, see compileChildren.
+		sel := attrValue(elt, "select")
 		children, err := compileChildren(elt, expandText, namespaces)
 		if err != nil {
 			return nil, err
 		}
-		return &XSLOnEmpty{Children: children}, nil
-
-	case "on-non-empty":
-		// Additional content when parent produces non-empty output.
-		children, err := compileChildren(elt, expandText, namespaces)
-		if err != nil {
-			return nil, err
+		if sel != "" && len(children) > 0 {
+			return nil, fmt.Errorf("XTSE3185: xsl:%s must not have both a select attribute and content (line %d)", elt.Name, elt.Line)
 		}
-		return &XSLOnNonEmpty{Children: children}, nil
+		if elt.Name == "on-empty" {
+			return &XSLOnEmpty{Select: sel, Children: children}, nil
+		}
+		return &XSLOnNonEmpty{Select: sel, Children: children}, nil
 
 	case "fallback":
 		// xsl:fallback in a supported instruction is ignored. The fallback of
@@ -1401,6 +1400,10 @@ func compileTemplateBody(elt *goxml.Element, expandText bool, namespaces ...map[
 		}
 	}
 
+	instructions, err := wrapConditionalContent(instructions, elt)
+	if err != nil {
+		return nil, err
+	}
 	return &TemplateBody{
 		Params:       params,
 		Instructions: instructions,
@@ -1568,6 +1571,10 @@ func compileIterate(elt *goxml.Element, sel string, expandText bool, namespaces 
 		}
 	}
 
+	bodyChildren, err := wrapConditionalContent(bodyChildren, elt)
+	if err != nil {
+		return nil, err
+	}
 	return &XSLIterate{Select: sel, Params: params, Children: bodyChildren, OnCompletion: onCompletion}, nil
 }
 
