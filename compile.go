@@ -85,7 +85,7 @@ type compileContext struct {
 	seq          int
 	precedence   int             // current import precedence level
 	visited      map[string]bool // modules on the current import/include chain → cycle detection
-	basePath     string          // directory for resolving relative hrefs
+	moduleURI    string          // base URI of the current module, "" if unknown
 	expandText   bool            // current expand-text setting (XSLT 3.0 TVT)
 	allModeRules []allModeRule   // templates with mode="#all"
 	attrSetRefs  []attrSetRef    // use-attribute-sets references, checked at the end
@@ -271,7 +271,7 @@ func CompileFile(xsltPath string) (*Stylesheet, error) {
 		ss:         ss,
 		precedence: 1,
 		visited:    map[string]bool{absPath: true},
-		basePath:   filepath.Dir(absPath),
+		moduleURI:  fileURI(absPath),
 	}
 
 	if err := cc.compileStylesheet(xsltDoc); err != nil {
@@ -286,6 +286,7 @@ func CompileFile(xsltPath string) (*Stylesheet, error) {
 	finalizeStylesheet(ss)
 
 	ss.BasePath = filepath.Dir(absPath)
+	ss.BaseURI = cc.moduleURI
 	ss.StylesheetDoc = xsltDoc
 
 	return ss, nil
@@ -305,12 +306,17 @@ func parseXMLFile(path string) (*goxml.XMLDocument, error) {
 	return doc, nil
 }
 
-// resolveHref resolves a relative href against the compile context's base path.
-func (cc *compileContext) resolveHref(href string) (string, error) {
-	if cc.basePath == "" {
-		return "", fmt.Errorf("XSLT: xsl:import/include href=%q: no base path (use CompileFile instead of Compile)", href)
+// resolveHref resolves the href of xsl:import or xsl:include elt against the
+// static base URI of elt and returns the file and its URI.
+func (cc *compileContext) resolveHref(elt *goxml.Element, href string) (path, uri string, err error) {
+	if uri, err = resolveURI(staticBaseURI(cc.moduleURI, elt), href); err != nil {
+		return "", "", fmt.Errorf("XSLT: xsl:%s href=%q: %w (use CompileFile instead of Compile)", elt.Name, href, err)
 	}
-	return filepath.Join(cc.basePath, href), nil
+	if path, err = uriPath(uri); err != nil {
+		return "", "", fmt.Errorf("XSLT: xsl:%s href=%q: %w", elt.Name, href, err)
+	}
+	// The same file always has the same module URI.
+	return path, fileURI(path), nil
 }
 
 // compileStylesheet compiles a single stylesheet document into cc.ss.
@@ -460,7 +466,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			}
 			p := TemplateParam{Name: name, Select: sel, Children: children, As: asType}
 			cc.ss.GlobalParams = append(cc.ss.GlobalParams, p)
-			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1]})
+			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt)})
 		case "variable":
 			v, err := compileVariable(elt)
 			if err != nil {
@@ -471,7 +477,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return fmt.Errorf("XPST0008: global variable $%s references itself in its own definition (line %d)", v.Name, elt.Line)
 			}
 			cc.ss.GlobalVars = append(cc.ss.GlobalVars, *v)
-			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1]})
+			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt)})
 		case "key":
 			name := attrValue(elt, "name")
 			if name == "" {
@@ -549,7 +555,7 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 		return fmt.Errorf("XSLT: xsl:import missing href attribute (line %d)", elt.Line)
 	}
 
-	absPath, err := cc.resolveHref(href)
+	absPath, uri, err := cc.resolveHref(elt, href)
 	if err != nil {
 		return err
 	}
@@ -566,10 +572,10 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 	}
 
 	// Save current state.
-	savedBasePath := cc.basePath
+	savedModuleURI := cc.moduleURI
 
 	// Imported stylesheet gets the current (lower) precedence.
-	cc.basePath = filepath.Dir(absPath)
+	cc.moduleURI = uri
 	if err := cc.compileStylesheet(doc); err != nil {
 		return fmt.Errorf("XSLT: in imported %s: %w", href, err)
 	}
@@ -577,7 +583,7 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 	// After import: bump precedence so the importing stylesheet gets a higher
 	// one. The imported stylesheet may have raised it with its own imports.
 	cc.precedence++
-	cc.basePath = savedBasePath
+	cc.moduleURI = savedModuleURI
 	return nil
 }
 
@@ -589,7 +595,7 @@ func (cc *compileContext) processInclude(elt *goxml.Element) error {
 		return fmt.Errorf("XSLT: xsl:include missing href attribute (line %d)", elt.Line)
 	}
 
-	absPath, err := cc.resolveHref(href)
+	absPath, uri, err := cc.resolveHref(elt, href)
 	if err != nil {
 		return err
 	}
@@ -605,13 +611,13 @@ func (cc *compileContext) processInclude(elt *goxml.Element) error {
 		return err
 	}
 
-	// Save and restore basePath; precedence stays the same.
-	savedBasePath := cc.basePath
-	cc.basePath = filepath.Dir(absPath)
+	// Save and restore the module URI; precedence stays the same.
+	savedModuleURI := cc.moduleURI
+	cc.moduleURI = uri
 	if err := cc.compileStylesheet(doc); err != nil {
 		return fmt.Errorf("XSLT: in included %s: %w", href, err)
 	}
-	cc.basePath = savedBasePath
+	cc.moduleURI = savedModuleURI
 	return nil
 }
 
@@ -646,7 +652,8 @@ type Stylesheet struct {
 	GlobalParams     []TemplateParam          // top-level xsl:param declarations
 	GlobalVars       []XSLVariable            // top-level xsl:variable declarations
 	GlobalDecls      []GlobalDecl             // params and variables in declaration order
-	BasePath         string                   // directory for resolving document() URIs
+	BasePath         string                   // directory of the main module, "" if unknown
+	BaseURI          string                   // static base URI of the main module, "" if unknown
 	StylesheetDoc    *goxml.XMLDocument       // parsed stylesheet document (for document(''))
 	AttributeSets    map[string]*AttributeSet // xsl:attribute-set declarations by expanded name
 	SpaceRules       []spaceRule              // xsl:strip-space and xsl:preserve-space in declaration order
@@ -657,6 +664,7 @@ type GlobalDecl struct {
 	IsParam bool
 	Param   *TemplateParam
 	Var     *XSLVariable
+	BaseURI string // static base URI of the declaration
 }
 
 func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
@@ -673,6 +681,7 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 		return err
 	}
 	body.Name = nameAttr
+	body.BaseURI = staticBaseURI(cc.moduleURI, elt)
 
 	// Parse optional as attribute for return type checking.
 	if asStr := attrValue(elt, "as"); asStr != "" {
@@ -775,7 +784,7 @@ func compileChildren(parent *goxml.Element, expandText bool, namespaces ...map[s
 					return nil, err
 				}
 				if instr != nil {
-					instructions = append(instructions, instr)
+					instructions = append(instructions, wrapXMLBase(n, instr))
 				}
 			} else {
 				// Literal result element or extension element.
@@ -783,7 +792,7 @@ func compileChildren(parent *goxml.Element, expandText bool, namespaces ...map[s
 				if err != nil {
 					return nil, err
 				}
-				instructions = append(instructions, instr)
+				instructions = append(instructions, wrapXMLBase(n, instr))
 			}
 		}
 	}
@@ -1399,14 +1408,14 @@ func compileTemplateBody(elt *goxml.Element, expandText bool, namespaces ...map[
 						return nil, err
 					}
 					if instr != nil {
-						instructions = append(instructions, instr)
+						instructions = append(instructions, wrapXMLBase(n, instr))
 					}
 				} else {
 					instr, err := compileResultElement(n, expandText, ns)
 					if err != nil {
 						return nil, err
 					}
-					instructions = append(instructions, instr)
+					instructions = append(instructions, wrapXMLBase(n, instr))
 				}
 			}
 		}
@@ -1570,14 +1579,14 @@ func compileIterate(elt *goxml.Element, sel string, expandText bool, namespaces 
 						return nil, err
 					}
 					if instr != nil {
-						bodyChildren = append(bodyChildren, instr)
+						bodyChildren = append(bodyChildren, wrapXMLBase(n, instr))
 					}
 				} else {
 					instr, err := compileResultElement(n, expandText, namespaces)
 					if err != nil {
 						return nil, err
 					}
-					bodyChildren = append(bodyChildren, instr)
+					bodyChildren = append(bodyChildren, wrapXMLBase(n, instr))
 				}
 			}
 		}
@@ -1663,6 +1672,7 @@ func (cc *compileContext) compileFunction(elt *goxml.Element) error {
 	if err != nil {
 		return err
 	}
+	body.BaseURI = staticBaseURI(cc.moduleURI, elt)
 
 	cc.ss.Functions[ns+" "+localName] = &FunctionDef{
 		Namespace: ns,

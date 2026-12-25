@@ -129,6 +129,7 @@ type TemplateBody struct {
 	Params       []TemplateParam // declared xsl:param elements
 	Instructions []Instruction   // compiled instruction tree (after params)
 	As           *SequenceType   // optional return type declaration (as attribute)
+	BaseURI      string          // static base URI of the declaration
 }
 
 // --------------------------------------------------------------------------

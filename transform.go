@@ -463,12 +463,13 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 
 	xp := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
 
-	// Set baseURI so that doc() can resolve relative paths.
-	if ss.BasePath != "" {
-		if xp.Ctx.Store == nil {
-			xp.Ctx.Store = make(map[any]any)
-		}
-		xp.Ctx.Store["baseURI"] = filepath.Join(ss.BasePath, "stylesheet.xsl")
+	// The static base URI of the main module; templates, functions and the
+	// other declarations set their own while they run.
+	if xp.Ctx.Store == nil {
+		xp.Ctx.Store = make(map[any]any)
+	}
+	if ss.BaseURI != "" {
+		xp.Ctx.Store["baseURI"] = ss.BaseURI
 	}
 
 	matchCtx := &MatchContext{Namespaces: make(map[string]string)}
@@ -531,38 +532,8 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	// Process global params and variables in declaration order so that
 	// a param default can reference a preceding variable and vice versa.
 	for _, decl := range ss.GlobalDecls {
-		if decl.IsParam {
-			p := decl.Param
-			if opts.Parameters != nil {
-				if val, ok := opts.Parameters[p.Name]; ok {
-					if p.As != nil {
-						var coerceErr error
-						val, coerceErr = coerceSequence(p.As, val)
-						if coerceErr != nil {
-							return nil, fmt.Errorf("xsl:param name='%s': %w", p.Name, coerceErr)
-						}
-					}
-					xp.SetVariable(p.Name, val)
-					continue
-				}
-			}
-			// Use default value.
-			val, err := evalParamValue(tc, p.Select, p.Children)
-			if err != nil {
-				return nil, fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
-			}
-			if p.As != nil {
-				val, err = coerceSequence(p.As, val)
-				if err != nil {
-					return nil, fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
-				}
-			}
-			xp.SetVariable(p.Name, val)
-		} else {
-			v := decl.Var
-			if err := v.Execute(tc); err != nil {
-				return nil, fmt.Errorf("xsl:variable name='%s': %w", v.Name, err)
-			}
+		if err := tc.withBaseURI(decl.BaseURI, func() error { return tc.evalGlobalDecl(decl, opts) }); err != nil {
+			return nil, err
 		}
 	}
 
@@ -827,14 +798,54 @@ func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.X
 	return nil
 }
 
-// ExecuteTemplate executes a compiled template body.
-func (tc *TransformContext) ExecuteTemplate(tmpl *TemplateBody) error {
-	for _, instr := range tmpl.Instructions {
-		if err := instr.Execute(tc); err != nil {
-			return err
+// evalGlobalDecl binds a global parameter or variable.
+func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl, opts TransformOptions) error {
+	if !decl.IsParam {
+		v := decl.Var
+		if err := v.Execute(tc); err != nil {
+			return fmt.Errorf("xsl:variable name='%s': %w", v.Name, err)
+		}
+		return nil
+	}
+	p := decl.Param
+	if opts.Parameters != nil {
+		if val, ok := opts.Parameters[p.Name]; ok {
+			if p.As != nil {
+				var coerceErr error
+				val, coerceErr = coerceSequence(p.As, val)
+				if coerceErr != nil {
+					return fmt.Errorf("xsl:param name='%s': %w", p.Name, coerceErr)
+				}
+			}
+			tc.XPath.SetVariable(p.Name, val)
+			return nil
 		}
 	}
+	// Use default value.
+	val, err := evalParamValue(tc, p.Select, p.Children)
+	if err != nil {
+		return fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
+	}
+	if p.As != nil {
+		val, err = coerceSequence(p.As, val)
+		if err != nil {
+			return fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
+		}
+	}
+	tc.XPath.SetVariable(p.Name, val)
 	return nil
+}
+
+// ExecuteTemplate executes a compiled template body.
+func (tc *TransformContext) ExecuteTemplate(tmpl *TemplateBody) error {
+	return tc.withBaseURI(tmpl.BaseURI, func() error {
+		for _, instr := range tmpl.Instructions {
+			if err := instr.Execute(tc); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // --------------------------------------------------------------------------
@@ -2140,7 +2151,7 @@ func (instr *XSLSourceDocument) Execute(ctx *TransformContext) error {
 		return fmt.Errorf("xsl:source-document: href is empty")
 	}
 
-	doc, err := ctx.loadDocument(href)
+	doc, err := ctx.loadDocument(href, ctx.baseURI())
 	if err != nil {
 		return fmt.Errorf("xsl:source-document href='%s': %w", href, err)
 	}
@@ -3011,7 +3022,7 @@ func (tc *TransformContext) buildKeyIndexFrom(keyName string, root goxml.XMLNode
 // Documents are cached so that repeated calls return the same instance.
 // xsl:strip-space applies to the loaded documents, but not to the stylesheet
 // and not to documents loaded with doc(), which goxpath implements.
-func (tc *TransformContext) loadDocument(uri string) (*goxml.XMLDocument, error) {
+func (tc *TransformContext) loadDocument(uri, baseURI string) (*goxml.XMLDocument, error) {
 	if uri == "" {
 		// document('') returns the stylesheet document itself.
 		if tc.Stylesheet.StylesheetDoc == nil {
@@ -3020,10 +3031,10 @@ func (tc *TransformContext) loadDocument(uri string) (*goxml.XMLDocument, error)
 		return tc.Stylesheet.StylesheetDoc, nil
 	}
 
-	// Resolve relative URI against the stylesheet's base path.
-	absPath := uri
-	if !filepath.IsAbs(uri) && tc.Stylesheet.BasePath != "" {
-		absPath = filepath.Join(tc.Stylesheet.BasePath, uri)
+	// Resolve a relative URI against the static base URI.
+	absPath, err := resolvePath(baseURI, uri)
+	if err != nil {
+		return nil, err
 	}
 	absPath, _ = filepath.Abs(absPath)
 
@@ -3140,7 +3151,7 @@ func (tc *TransformContext) registerDocumentFunction() {
 			var seq goxpath.Sequence
 			for _, item := range args[0] {
 				uri := goxpath.ItemStringvalue(item)
-				doc, err := tc.loadDocument(uri)
+				doc, err := tc.loadDocument(uri, storeBaseURI(xpCtx))
 				if err != nil {
 					return nil, fmt.Errorf("document('%s'): %w", uri, err)
 				}
@@ -3224,9 +3235,8 @@ func walkNodes(node goxml.XMLNode, fn func(goxml.XMLNode)) {
 
 // registerUnparsedTextFunction registers the XSLT-only unparsed-text() and
 // unparsed-text-available() functions. These resolve relative URIs against
-// the stylesheet base path.
+// the static base URI.
 func (tc *TransformContext) registerUnparsedTextFunction() {
-	basePath := tc.Stylesheet.BasePath
 
 	tc.XPath.Ctx.RegisterFunction(&goxpath.Function{
 		Name:      "unparsed-text",
@@ -3241,9 +3251,9 @@ func (tc *TransformContext) registerUnparsedTextFunction() {
 			if href == "" {
 				return goxpath.Sequence{""}, nil
 			}
-			resolvedPath := href
-			if !filepath.IsAbs(href) && basePath != "" {
-				resolvedPath = filepath.Join(basePath, href)
+			resolvedPath, err := resolvePath(storeBaseURI(xpCtx), href)
+			if err != nil {
+				return nil, fmt.Errorf("unparsed-text: %w", err)
 			}
 			data, err := os.ReadFile(resolvedPath)
 			if err != nil {
@@ -3281,9 +3291,9 @@ func (tc *TransformContext) registerUnparsedTextFunction() {
 			if href == "" {
 				return goxpath.Sequence{false}, nil
 			}
-			resolvedPath := href
-			if !filepath.IsAbs(href) && basePath != "" {
-				resolvedPath = filepath.Join(basePath, href)
+			resolvedPath, err := resolvePath(storeBaseURI(xpCtx), href)
+			if err != nil {
+				return goxpath.Sequence{false}, nil
 			}
 			_, err = os.Stat(resolvedPath)
 			return goxpath.Sequence{err == nil}, nil

@@ -1,0 +1,172 @@
+package goxslt
+
+import (
+	"fmt"
+	"net/url"
+	"path/filepath"
+
+	"github.com/speedata/goxml"
+	"github.com/speedata/goxpath"
+)
+
+// The static base URI of a stylesheet module is the file URI of the module.
+// xml:base attributes change it for their element and its descendants. At run
+// time, Store["baseURI"] of the XPath context holds the static base URI of the
+// instruction that is executed; static-base-uri(), doc(), document() and
+// unparsed-text() use it.
+
+// fileURI returns the file URI for an absolute path.
+func fileURI(path string) string {
+	return (&url.URL{Scheme: "file", Path: filepath.ToSlash(path)}).String()
+}
+
+// resolveURI resolves ref against the absolute URI base. Without a base, ref
+// must be an absolute URI or an absolute path.
+func resolveURI(base, ref string) (string, error) {
+	r, err := url.Parse(ref)
+	if err != nil {
+		return "", err
+	}
+	if base == "" {
+		switch {
+		case filepath.IsAbs(ref):
+			return fileURI(ref), nil
+		case r.IsAbs():
+			return ref, nil
+		}
+		return "", fmt.Errorf("no base URI to resolve %q", ref)
+	}
+	b, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	return b.ResolveReference(r).String(), nil
+}
+
+// uriPath returns the path of a file URI. A URI without a scheme is a path.
+func uriPath(uri string) (string, error) {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "file":
+		return filepath.FromSlash(u.Path), nil
+	case "":
+		return uri, nil
+	}
+	return "", fmt.Errorf("cannot read %s: only file URIs are supported", uri)
+}
+
+// resolvePath returns the file for ref, relative to the URI base. Without a
+// base, a relative ref stays relative to the working directory.
+func resolvePath(base, ref string) (string, error) {
+	if base == "" {
+		if u, err := url.Parse(ref); err == nil && u.Scheme == "file" {
+			return uriPath(ref)
+		}
+		return ref, nil
+	}
+	uri, err := resolveURI(base, ref)
+	if err != nil {
+		return "", err
+	}
+	return uriPath(uri)
+}
+
+// xmlBase returns the value of the xml:base attribute of elt.
+func xmlBase(elt *goxml.Element) (string, bool) {
+	for _, attr := range elt.Attributes() {
+		if attr.Name == "base" && attr.Namespace == "http://www.w3.org/XML/1998/namespace" {
+			return attr.Value, true
+		}
+	}
+	return "", false
+}
+
+// staticBaseURI returns the static base URI of elt in a module with the base
+// URI moduleURI: moduleURI changed by the xml:base attributes of elt and its
+// ancestors.
+func staticBaseURI(moduleURI string, elt *goxml.Element) string {
+	var bases []string
+	for e, ok := elt, true; ok && e != nil; e, ok = e.Parent.(*goxml.Element) {
+		if b, found := xmlBase(e); found {
+			bases = append(bases, b)
+		}
+	}
+	uri := moduleURI
+	for i := len(bases) - 1; i >= 0; i-- {
+		if resolved, err := resolveURI(uri, bases[i]); err == nil {
+			uri = resolved
+		}
+	}
+	return uri
+}
+
+// withBaseURI executes instructions of an element with an xml:base attribute.
+type withBaseURI struct {
+	Base         string // the xml:base value, relative to the enclosing base URI
+	Instructions []Instruction
+}
+
+func (w *withBaseURI) Execute(tc *TransformContext) error {
+	return tc.withBaseURI(w.Base, func() error {
+		for _, instr := range w.Instructions {
+			if err := instr.Execute(tc); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// wrapXMLBase returns instr in a withBaseURI if elt has an xml:base attribute.
+// xsl:on-empty and xsl:on-non-empty keep their type, wrapConditionalContent
+// looks for them.
+func wrapXMLBase(elt *goxml.Element, instr Instruction) Instruction {
+	base, ok := xmlBase(elt)
+	if !ok {
+		return instr
+	}
+	if elt.Namespaces[elt.Prefix] == xslNS && (elt.Name == "on-empty" || elt.Name == "on-non-empty") {
+		return instr
+	}
+	return &withBaseURI{Base: base, Instructions: []Instruction{instr}}
+}
+
+// withBaseURI runs f with the static base URI base, resolved against the
+// current one. A base that cannot be resolved leaves the current one.
+func (tc *TransformContext) withBaseURI(base string, f func() error) error {
+	if base == "" {
+		return f()
+	}
+	ctx := tc.XPath.Ctx
+	if ctx.Store == nil {
+		ctx.Store = map[any]any{}
+	}
+	old, had := ctx.Store["baseURI"]
+	cur, _ := old.(string)
+	uri, err := resolveURI(cur, base)
+	if err != nil {
+		return f()
+	}
+	ctx.Store["baseURI"] = uri
+	err = f()
+	if had {
+		ctx.Store["baseURI"] = old
+	} else {
+		delete(ctx.Store, "baseURI")
+	}
+	return err
+}
+
+// baseURI returns the static base URI in effect.
+func (tc *TransformContext) baseURI() string {
+	return storeBaseURI(tc.XPath.Ctx)
+}
+
+// storeBaseURI returns the static base URI of an XPath context.
+func storeBaseURI(ctx *goxpath.Context) string {
+	uri, _ := ctx.Store["baseURI"].(string)
+	return uri
+}
