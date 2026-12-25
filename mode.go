@@ -550,7 +550,8 @@ func insertRule(r *Rule, chain *ruleChain) {
 // even when the fingerprint matches (predicates, ancestor checks).
 func patternNeedsMatch(p Pattern) bool {
 	switch p.(type) {
-	case *PredicatePattern, *AncestorQualifiedPattern:
+	// The buckets go by local name, a NameTest also checks the namespace.
+	case *PredicatePattern, *AncestorQualifiedPattern, *NameTest:
 		return true
 	}
 	return false

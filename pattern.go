@@ -15,7 +15,7 @@ import (
 // namespace URI). Corresponds to patterns like match="book" or match="svg:rect".
 type NameTest struct {
 	LocalName    string
-	NamespaceURI string // empty = no namespace constraint
+	NamespaceURI string // empty = no namespace
 	Kind         NodeKind
 }
 
@@ -23,28 +23,10 @@ func (p *NameTest) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 	switch p.Kind {
 	case NodeElement:
 		elt, ok := node.(*goxml.Element)
-		if !ok {
-			return false
-		}
-		if elt.Name != p.LocalName {
-			return false
-		}
-		if p.NamespaceURI != "" {
-			return elt.Namespaces[elt.Prefix] == p.NamespaceURI
-		}
-		return true
+		return ok && elt.Name == p.LocalName && elt.Namespaces[elt.Prefix] == p.NamespaceURI
 	case NodeAttribute:
 		attr, ok := node.(*goxml.Attribute)
-		if !ok {
-			return false
-		}
-		if attr.Name != p.LocalName {
-			return false
-		}
-		if p.NamespaceURI != "" {
-			return attr.Namespace == p.NamespaceURI
-		}
-		return true
+		return ok && attr.Name == p.LocalName && attr.Namespace == p.NamespaceURI
 	}
 	return false
 }
@@ -135,6 +117,31 @@ func (p *NamespaceWildcardTest) Matches(node goxml.XMLNode, ctx *MatchContext) b
 func (p *NamespaceWildcardTest) Fingerprint() string       { return "" }
 func (p *NamespaceWildcardTest) MatchesNodeKind() NodeKind { return p.Kind }
 func (p *NamespaceWildcardTest) DefaultPriority() float64  { return -0.25 }
+
+// --------------------------------------------------------------------------
+// LocalWildcardTest — *:local, a local name in any namespace
+// --------------------------------------------------------------------------
+
+type LocalWildcardTest struct {
+	LocalName string
+	Kind      NodeKind
+}
+
+func (p *LocalWildcardTest) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
+	switch p.Kind {
+	case NodeElement:
+		elt, ok := node.(*goxml.Element)
+		return ok && elt.Name == p.LocalName
+	case NodeAttribute:
+		attr, ok := node.(*goxml.Attribute)
+		return ok && attr.Name == p.LocalName
+	}
+	return false
+}
+
+func (p *LocalWildcardTest) Fingerprint() string       { return p.LocalName }
+func (p *LocalWildcardTest) MatchesNodeKind() NodeKind { return p.Kind }
+func (p *LocalWildcardTest) DefaultPriority() float64  { return -0.25 }
 
 // --------------------------------------------------------------------------
 // AncestorQualifiedPattern — path patterns like match="book/title" or

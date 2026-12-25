@@ -36,7 +36,7 @@ func numberValue(tc *TransformContext, expr string) ([]int, error) {
 func defaultCountPattern(node goxml.XMLNode) Pattern {
 	switch n := node.(type) {
 	case *goxml.Element:
-		return &NameTest{LocalName: n.Name, Kind: NodeElement}
+		return &NameTest{LocalName: n.Name, NamespaceURI: n.Namespaces[n.Prefix], Kind: NodeElement}
 	case goxml.CharData:
 		return &NodeKindTest{Kind: NodeText}
 	case goxml.Comment:

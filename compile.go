@@ -474,7 +474,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 					return fmt.Errorf("XTSE0010: xsl:key must not contain child elements (line %d)", elt.Line)
 				}
 			}
-			pat, err := parseMatchPattern(matchStr, cc.ss.Namespaces)
+			pat, err := parseMatchPattern(matchStr, patternNamespaces(elt))
 			if err != nil {
 				return fmt.Errorf("XSLT: xsl:key match='%s': %w", matchStr, err)
 			}
@@ -671,7 +671,7 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 	}
 
 	if matchAttr != "" {
-		pattern, err := parseMatchPattern(matchAttr, cc.ss.Namespaces)
+		pattern, err := parseMatchPattern(matchAttr, patternNamespaces(elt))
 		if err != nil {
 			return fmt.Errorf("XSLT: error parsing match='%s': %w", matchAttr, err)
 		}
@@ -1038,14 +1038,14 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		var groupStartingPat, groupEndingPat Pattern
 		if groupStartingWith != "" {
 			var patErr error
-			groupStartingPat, patErr = parseMatchPattern(groupStartingWith, namespaces)
+			groupStartingPat, patErr = parseMatchPattern(groupStartingWith, patternNamespaces(elt))
 			if patErr != nil {
 				return nil, fmt.Errorf("XSLT: xsl:for-each-group group-starting-with (line %d): %w", elt.Line, patErr)
 			}
 		}
 		if groupEndingWith != "" {
 			var patErr error
-			groupEndingPat, patErr = parseMatchPattern(groupEndingWith, namespaces)
+			groupEndingPat, patErr = parseMatchPattern(groupEndingWith, patternNamespaces(elt))
 			if patErr != nil {
 				return nil, fmt.Errorf("XSLT: xsl:for-each-group group-ending-with (line %d): %w", elt.Line, patErr)
 			}
@@ -1993,16 +1993,8 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 	}
 
 	// Q{uri}name — EQName pattern.
-	if strings.HasPrefix(s, "Q{") {
-		closeIdx := strings.Index(s, "}")
-		if closeIdx > 2 {
-			nsURI := s[2:closeIdx]
-			local := s[closeIdx+1:]
-			if local == "*" {
-				return &NamespaceWildcardTest{NamespaceURI: nsURI, Kind: NodeElement}, nil
-			}
-			return &NameTest{LocalName: local, NamespaceURI: nsURI, Kind: NodeElement}, nil
-		}
+	if strings.HasPrefix(s, "Q{") && strings.Index(s, "}") > 1 {
+		return parseNameTest(s, NodeElement, namespaces)
 	}
 
 	// key() pattern: key('name', expr)
@@ -2040,18 +2032,7 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 		if idx := strings.Index(inner, ","); idx >= 0 {
 			inner = strings.TrimSpace(inner[:idx])
 		}
-		if strings.Contains(inner, ":") {
-			parts := strings.SplitN(inner, ":", 2)
-			nsURI := namespaces[parts[0]]
-			if parts[1] == "*" {
-				return &NamespaceWildcardTest{NamespaceURI: nsURI, Kind: NodeElement}, nil
-			}
-			return &NameTest{LocalName: parts[1], NamespaceURI: nsURI, Kind: NodeElement}, nil
-		}
-		if inner == "*" || inner == "" {
-			return &WildcardTest{Kind: NodeElement}, nil
-		}
-		return &NameTest{LocalName: inner, Kind: NodeElement}, nil
+		return parseNameTest(inner, NodeElement, namespaces)
 	}
 
 	// attribute() / attribute(*) / attribute(name) pattern
@@ -2063,15 +2044,7 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 		if idx := strings.Index(inner, ","); idx >= 0 {
 			inner = strings.TrimSpace(inner[:idx])
 		}
-		if strings.Contains(inner, ":") {
-			parts := strings.SplitN(inner, ":", 2)
-			nsURI := namespaces[parts[0]]
-			if parts[1] == "*" {
-				return &NamespaceWildcardTest{NamespaceURI: nsURI, Kind: NodeAttribute}, nil
-			}
-			return &NameTest{LocalName: parts[1], NamespaceURI: nsURI, Kind: NodeAttribute}, nil
-		}
-		return &NameTest{LocalName: inner, Kind: NodeAttribute}, nil
+		return parseNameTest(inner, NodeAttribute, namespaces)
 	}
 
 	// document-node() pattern — with optional element/schema-element qualifier
@@ -2088,27 +2061,15 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 	// schema-element(name) — treat leniently as element name test
 	if strings.HasPrefix(s, "schema-element(") && strings.HasSuffix(s, ")") {
 		inner := strings.TrimSpace(s[15 : len(s)-1])
-		if inner == "" || inner == "*" {
+		if inner == "" {
 			return &WildcardTest{Kind: NodeElement}, nil
 		}
-		return &NameTest{LocalName: inner, Kind: NodeElement}, nil
+		return parseNameTest(inner, NodeElement, namespaces)
 	}
 
 	// Attribute pattern: @name or @*
 	if strings.HasPrefix(s, "@") {
-		name := s[1:]
-		if name == "*" {
-			return &WildcardTest{Kind: NodeAttribute}, nil
-		}
-		if strings.Contains(name, ":") {
-			parts := strings.SplitN(name, ":", 2)
-			nsURI := namespaces[parts[0]]
-			if parts[1] == "*" {
-				return &NamespaceWildcardTest{NamespaceURI: nsURI, Kind: NodeAttribute}, nil
-			}
-			return &NameTest{LocalName: parts[1], NamespaceURI: nsURI, Kind: NodeAttribute}, nil
-		}
-		return &NameTest{LocalName: name, Kind: NodeAttribute}, nil
+		return parseNameTest(strings.TrimSpace(s[1:]), NodeAttribute, namespaces)
 	}
 
 	// Variable reference pattern: $var — matches if node is in the variable's value (XSLT 3.0).
@@ -2119,30 +2080,80 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 	// Keywords used as element names: "and", "or", "union", etc.
 	// These are valid XML element names.
 
-	// Element name test (possibly with namespace prefix)
-	if strings.Contains(s, ":") {
-		parts := strings.SplitN(s, ":", 2)
-		nsURI := namespaces[parts[0]]
-		// ns:* wildcard
-		if parts[1] == "*" {
-			return &NamespaceWildcardTest{
-				NamespaceURI: nsURI,
-				Kind:         NodeElement,
-			}, nil
-		}
-		return &NameTest{
-			LocalName:    parts[1],
-			NamespaceURI: nsURI,
-			Kind:         NodeElement,
-		}, nil
-	}
-
-	// Simple element name.
-	if isValidName(s) {
-		return &NameTest{LocalName: s, Kind: NodeElement}, nil
+	// Element name test, possibly with a prefix or a wildcard.
+	if strings.Contains(s, ":") || isValidName(s) {
+		return parseNameTest(s, NodeElement, namespaces)
 	}
 
 	return nil, fmt.Errorf("unsupported match pattern: %s", s)
+}
+
+// parseNameTest parses a name test of a pattern: *, *:local, prefix:*,
+// prefix:local, Q{uri}*, Q{uri}local or local. An element name without a
+// prefix is in the namespace namespaces[""], the xpath-default-namespace,
+// an attribute name without a prefix is in no namespace.
+func parseNameTest(name string, kind NodeKind, namespaces map[string]string) (Pattern, error) {
+	if name == "*" {
+		return &WildcardTest{Kind: kind}, nil
+	}
+	var nsURI, local string
+	switch {
+	case strings.HasPrefix(name, "Q{"):
+		end := strings.Index(name, "}")
+		if end < 0 {
+			return nil, fmt.Errorf("unsupported match pattern: %s", name)
+		}
+		nsURI, local = strings.TrimSpace(name[2:end]), name[end+1:]
+	case strings.HasPrefix(name, "*:"):
+		return &LocalWildcardTest{LocalName: name[2:], Kind: kind}, nil
+	case strings.Contains(name, ":"):
+		var prefix string
+		prefix, local, _ = strings.Cut(name, ":")
+		var ok bool
+		if nsURI, ok = namespaces[prefix]; !ok && prefix == "xml" {
+			nsURI, ok = "http://www.w3.org/XML/1998/namespace", true
+		}
+		if !ok || prefix == "" {
+			return nil, fmt.Errorf("XTSE0280: undeclared namespace prefix %q in pattern", prefix)
+		}
+	default:
+		local = name
+		if kind == NodeElement {
+			nsURI = namespaces[""]
+		}
+	}
+	if local == "*" {
+		return &NamespaceWildcardTest{NamespaceURI: nsURI, Kind: kind}, nil
+	}
+	return &NameTest{LocalName: local, NamespaceURI: nsURI, Kind: kind}, nil
+}
+
+// patternNamespaces returns the namespaces for the patterns of the XSLT
+// element elt: the namespaces in scope at elt, and under the key "" the
+// xpath-default-namespace in effect instead of the default namespace.
+func patternNamespaces(elt *goxml.Element) map[string]string {
+	namespaces := maps.Clone(elt.Namespaces)
+	if namespaces == nil {
+		namespaces = map[string]string{}
+	}
+	delete(namespaces, "")
+	for e, ok := elt, true; ok && e != nil; e, ok = e.Parent.(*goxml.Element) {
+		// The attribute is in no namespace on XSLT elements, and in the
+		// XSLT namespace on literal result elements.
+		wantNS := ""
+		if e.Namespaces[e.Prefix] != xslNS {
+			wantNS = xslNS
+		}
+		for _, attr := range e.Attributes() {
+			if attr.Name == "xpath-default-namespace" && attr.Namespace == wantNS {
+				if attr.Value != "" {
+					namespaces[""] = attr.Value
+				}
+				return namespaces
+			}
+		}
+	}
+	return namespaces
 }
 
 // isEQNameOnly returns true if s is a simple Q{uri}local EQName (with no path steps).
@@ -2352,14 +2363,14 @@ func compileNumber(elt *goxml.Element, namespaces map[string]string) (*XSLNumber
 		Format: format,
 	}
 	if n.Count != "" {
-		pat, err := parseMatchPattern(n.Count, namespaces)
+		pat, err := parseMatchPattern(n.Count, patternNamespaces(elt))
 		if err != nil {
 			return nil, fmt.Errorf("XSLT: xsl:number count='%s': %w", n.Count, err)
 		}
 		n.CountPat = pat
 	}
 	if n.From != "" {
-		pat, err := parseMatchPattern(n.From, namespaces)
+		pat, err := parseMatchPattern(n.From, patternNamespaces(elt))
 		if err != nil {
 			return nil, fmt.Errorf("XSLT: xsl:number from='%s': %w", n.From, err)
 		}
