@@ -442,13 +442,23 @@ type TransformOptions struct {
 }
 
 // Transform applies the compiled stylesheet to the source document and returns
-// the result.
+// the result. If the stylesheet uses xsl:strip-space, sourceDoc is changed, see
+// TransformWithOptions.
 func Transform(ss *Stylesheet, sourceDoc *goxml.XMLDocument) (*TransformResult, error) {
 	return TransformWithOptions(ss, sourceDoc, TransformOptions{})
 }
 
 // TransformWithOptions applies the stylesheet with configurable options.
+//
+// If the stylesheet has xsl:strip-space declarations, the whitespace-only text
+// nodes they select are removed from sourceDoc itself, not from a copy. Parse
+// the source again to use it with another stylesheet that needs these nodes,
+// and do not share sourceDoc between concurrent transformations.
 func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts TransformOptions) (*TransformResult, error) {
+	if len(ss.SpaceRules) > 0 && sourceDoc != nil {
+		ss.stripSpace(sourceDoc, false)
+	}
+
 	resultDoc := &goxml.XMLDocument{}
 
 	xp := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
@@ -2999,6 +3009,8 @@ func (tc *TransformContext) buildKeyIndexFrom(keyName string, root goxml.XMLNode
 // loadDocument loads an external XML document by URI, resolving relative paths
 // against the stylesheet's base path. document(”) returns the stylesheet itself.
 // Documents are cached so that repeated calls return the same instance.
+// xsl:strip-space applies to the loaded documents, but not to the stylesheet
+// and not to documents loaded with doc(), which goxpath implements.
 func (tc *TransformContext) loadDocument(uri string) (*goxml.XMLDocument, error) {
 	if uri == "" {
 		// document('') returns the stylesheet document itself.
@@ -3032,6 +3044,9 @@ func (tc *TransformContext) loadDocument(uri string) (*goxml.XMLDocument, error)
 		return nil, fmt.Errorf("parsing %s: %w", uri, err)
 	}
 
+	if len(tc.Stylesheet.SpaceRules) > 0 {
+		tc.Stylesheet.stripSpace(doc, false)
+	}
 	tc.documentCache[absPath] = doc
 	return doc, nil
 }

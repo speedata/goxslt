@@ -432,6 +432,10 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			if err := cc.compileAttributeSet(elt); err != nil {
 				return err
 			}
+		case "strip-space", "preserve-space":
+			if err := cc.compileSpaceRules(elt); err != nil {
+				return err
+			}
 		case "param":
 			name := attrValue(elt, "name")
 			if name == "" {
@@ -645,6 +649,7 @@ type Stylesheet struct {
 	BasePath         string                   // directory for resolving document() URIs
 	StylesheetDoc    *goxml.XMLDocument       // parsed stylesheet document (for document(''))
 	AttributeSets    map[string]*AttributeSet // xsl:attribute-set declarations by expanded name
+	SpaceRules       []spaceRule              // xsl:strip-space and xsl:preserve-space in declaration order
 }
 
 // GlobalDecl represents a top-level parameter or variable in declaration order.
