@@ -469,8 +469,11 @@ attr/static/static-003a
 attr/static/static-004
 attr/static/static-008
 attr/static/static-008a
+attr/static/static-009
 attr/static/static-009a
+attr/static/static-010
 attr/static/static-010a
+attr/static/static-011
 attr/static/static-011a
 attr/static/static-011b
 attr/static/static-012
@@ -814,6 +817,7 @@ decl/variable/variable-0101
 decl/variable/variable-0102
 decl/variable/variable-0103
 decl/variable/variable-0104
+decl/variable/variable-0105
 decl/variable/variable-0106
 decl/variable/variable-0109
 decl/variable/variable-0115
@@ -822,6 +826,7 @@ decl/variable/variable-0118
 decl/variable/variable-0120
 decl/variable/variable-0122
 decl/variable/variable-0123
+decl/variable/variable-0206
 decl/variable/variable-0601
 decl/variable/variable-0701
 decl/variable/variable-0801
@@ -843,6 +848,7 @@ decl/variable/variable-1103
 decl/variable/variable-1201
 decl/variable/variable-1301
 decl/variable/variable-1401
+decl/variable/variable-1402
 decl/variable/variable-1501
 decl/variable/variable-1601
 decl/variable/variable-1701
@@ -2086,6 +2092,7 @@ insn/call-template/call-template-1002
 insn/call-template/call-template-1101
 insn/call-template/call-template-1102
 insn/call-template/call-template-1201
+insn/call-template/call-template-1301
 insn/call-template/call-template-1501
 insn/call-template/call-template-1601
 insn/call-template/call-template-1801
@@ -2289,6 +2296,7 @@ insn/iterate/iterate-038
 insn/iterate/iterate-040
 insn/iterate/iterate-041
 insn/iterate/iterate-043
+insn/iterate/iterate-902
 insn/lre/lre-001
 insn/lre/lre-002
 insn/lre/lre-004
@@ -2948,6 +2956,9 @@ misc/error/error-0500b
 misc/error/error-0505a
 misc/error/error-0570c
 misc/error/error-0570d
+misc/error/error-0590a
+misc/error/error-0600a
+misc/error/error-0610b
 misc/error/error-0610d
 misc/error/error-0640b
 misc/error/error-0640i
