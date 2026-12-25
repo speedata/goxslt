@@ -55,9 +55,9 @@ func wrapConditionalContent(instructions []Instruction, parent *goxml.Element) (
 func (instr *XSLConditionalContent) Execute(ctx *TransformContext) error {
 	starts := make([]int, len(instr.Children))
 	var snapshots map[int]*goxpath.Context
-	sink, err := ctx.collectItems(func(sink *itemSink) error {
+	list, err := ctx.collectItems(func(list *itemList) error {
 		for i, child := range instr.Children {
-			starts[i] = len(sink.doc.Children())
+			starts[i] = len(list.items)
 			switch child.(type) {
 			case *XSLOnEmpty:
 				continue
@@ -79,7 +79,7 @@ func (instr *XSLConditionalContent) Execute(ctx *TransformContext) error {
 	if err != nil {
 		return err
 	}
-	items := sink.doc.Children()
+	items := list.items
 
 	empty := true
 	for _, item := range items {
@@ -110,7 +110,9 @@ func (instr *XSLConditionalContent) Execute(ctx *TransformContext) error {
 			end = starts[i+1]
 		}
 		for j := starts[i]; j < end; j++ {
-			ctx.transferItem(items[j], sink.atomic[j])
+			if err := ctx.transferItem(items[j]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -119,20 +121,22 @@ func (instr *XSLConditionalContent) Execute(ctx *TransformContext) error {
 // isVacuous reports whether an item of a temporary fragment is vacuous for
 // xsl:on-empty and xsl:on-non-empty: a zero-length text node or string, or a
 // document node without children.
-func isVacuous(item goxml.XMLNode) bool {
+func isVacuous(item goxpath.Item) bool {
 	switch t := item.(type) {
 	case goxml.CharData:
 		return t.Contents == ""
 	case *goxml.XMLDocument:
 		return len(t.Children()) == 0
+	case goxml.XMLNode, *goxpath.XPathMap, *goxpath.XPathFunction, *goxpath.XPathArray:
+		return false
 	}
-	return false
+	return goxpath.ItemStringvalue(item) == ""
 }
 
 // isDeemedEmpty reports whether xsl:where-populated drops an item of a
 // temporary fragment: an element or document node without children, or a text node, string,
 // attribute, comment or processing instruction whose string value is empty.
-func isDeemedEmpty(item goxml.XMLNode) bool {
+func isDeemedEmpty(item goxpath.Item) bool {
 	switch t := item.(type) {
 	case goxml.CharData:
 		return t.Contents == ""
@@ -146,8 +150,19 @@ func isDeemedEmpty(item goxml.XMLNode) bool {
 		return t.Contents == ""
 	case goxml.ProcInst:
 		return len(t.Inst) == 0
+	case *goxpath.XPathArray:
+		for _, member := range t.Members {
+			for _, m := range member {
+				if !isDeemedEmpty(m) {
+					return false
+				}
+			}
+		}
+		return true
+	case goxml.XMLNode, *goxpath.XPathMap, *goxpath.XPathFunction:
+		return false
 	}
-	return false
+	return goxpath.ItemStringvalue(item) == ""
 }
 
 // run evaluates xsl:on-empty: its select expression or its content.
@@ -199,7 +214,7 @@ func (instr *XSLOnNonEmpty) Execute(ctx *TransformContext) error {
 // Execute evaluates the content of xsl:where-populated and drops the items
 // that are deemed empty.
 func (instr *XSLWherePopulated) Execute(ctx *TransformContext) error {
-	sink, err := ctx.collectItems(func(*itemSink) error {
+	list, err := ctx.collectItems(func(*itemList) error {
 		for _, child := range instr.Children {
 			if err := child.Execute(ctx); err != nil {
 				return err
@@ -210,34 +225,33 @@ func (instr *XSLWherePopulated) Execute(ctx *TransformContext) error {
 	if err != nil {
 		return err
 	}
-	for j, item := range sink.doc.Children() {
-		if !isDeemedEmpty(item) {
-			ctx.transferItem(item, sink.atomic[j])
+	for _, item := range list.items {
+		if isDeemedEmpty(item) {
+			continue
+		}
+		if err := ctx.transferItem(item); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// transferItem appends an item of a temporary fragment to the current output.
-// Atomic values go through appendAtomic, so that adjacent ones are separated
-// again; namespace nodes become namespace bindings of an output element.
-func (ctx *TransformContext) transferItem(item goxml.XMLNode, atomic bool) {
-	if cd, ok := item.(goxml.CharData); ok {
-		if atomic {
-			ctx.appendAtomic(cd.Contents)
-		} else {
-			ctx.appendText(cd.Contents)
-		}
-		return
-	}
-	if ns, ok := item.(goxml.NamespaceNode); ok {
+// transferItem appends an item of a temporary sequence to the current output.
+// Text nodes keep adjacent atomic values apart; namespace nodes become
+// namespace bindings of an output element.
+func (ctx *TransformContext) transferItem(item goxpath.Item) error {
+	switch t := item.(type) {
+	case goxml.CharData:
+		ctx.appendText(t.Contents)
+		return nil
+	case goxml.NamespaceNode:
 		if elt, ok := ctx.output().(*goxml.Element); ok {
 			if elt.Namespaces == nil {
 				elt.Namespaces = make(map[string]string)
 			}
-			elt.Namespaces[ns.Prefix] = ns.URI
-			return
+			elt.Namespaces[t.Prefix] = t.URI
+			return nil
 		}
 	}
-	ctx.appendNode(item)
+	return ctx.appendItem(item)
 }

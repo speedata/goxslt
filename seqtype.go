@@ -201,6 +201,20 @@ func coerceItem(typ ItemType, item any) (any, error) {
 		}
 	}
 	switch typ {
+	case ItemTypeInteger, ItemTypeDouble, ItemTypeBoolean:
+		switch v := item.(type) {
+		case goxpath.XSString:
+			item = v.V
+		case goxpath.XSUntypedAtomic:
+			item = string(v)
+		case goxpath.XSDecimal:
+			// A fraction does not get lost silently.
+			if f := float64(v); typ != ItemTypeInteger || f == math.Trunc(f) {
+				item = f
+			}
+		}
+	}
+	switch typ {
 	case ItemTypeItem:
 		return item, nil
 
@@ -280,7 +294,7 @@ func coerceString(item any) (any, error) {
 		}
 		return sv, nil
 	default:
-		return fmt.Sprintf("%v", item), nil
+		return goxpath.ItemStringvalue(item), nil
 	}
 }
 
@@ -371,15 +385,19 @@ func coerceDouble(item any) (any, error) {
 }
 
 func coerceBoolean(item any) (any, error) {
-	// Handle CharData by extracting text content first.
+	// Text nodes and strings are cast by their lexical form.
+	text, isText := item.(string)
 	if cd, ok := item.(goxml.CharData); ok {
-		switch cd.Contents {
+		text, isText = cd.Contents, true
+	}
+	if isText {
+		switch strings.TrimSpace(text) {
 		case "true", "1":
 			return true, nil
 		case "false", "0":
 			return false, nil
 		default:
-			return nil, fmt.Errorf("cannot convert %q to xs:boolean", cd.Contents)
+			return nil, fmt.Errorf("cannot convert %q to xs:boolean", text)
 		}
 	}
 	// Use goxpath.BooleanValue for single-item sequences.

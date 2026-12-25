@@ -108,3 +108,31 @@ func TestExpandTextBoolean(t *testing.T) {
 		}
 	}
 }
+
+// Key values are compared by type, except in XSLT 1.0 stylesheets.
+func TestKeyTypes(t *testing.T) {
+	const source = `<doc><i id="1">4</i><i id="2">4.0</i><i id="3">NaN</i></doc>`
+	const str, num = `<xsl:key name="k" match="i" use="."/>`, `<xsl:key name="k" match="i" use="number(.)"/>`
+	for _, tc := range []struct{ decl, value, want string }{
+		{str, "'4'", "1"},
+		{str, "4", ""},
+		{str, "/doc/i[1]", "1"},
+		{num, "4", "1 2"},
+		{num, "4.0", "1 2"},
+		{num, "'4'", ""},
+		{num, "number('NaN')", ""},
+		{`<xsl:key name="k" match="i"><xsl:sequence select="number(.)"/></xsl:key>`, "4", "1 2"},
+		{`<xsl:key name="k" match="i" version="1.0" use="."/>`, "4", "1"},
+		{`<xsl:key name="k" match="i" use="[string(.), 'x']"/>`, "'x'", "1 2 3"},
+	} {
+		runKeyTest(t, source, tc.decl, `<xsl:value-of select="key('k', `+tc.value+`)/@id"/>`, tc.want)
+	}
+}
+
+// key() with two arguments searches the tree of the context node, also if its
+// root is an element without a parent.
+func TestKeyParentlessTree(t *testing.T) {
+	runKeyTest(t, `<doc><i id="source">x</i></doc>`, `<xsl:key name="k" match="i" use="."/>`,
+		`<xsl:variable name="v" as="element()"><r><i id="tree">x</i></r></xsl:variable><xsl:value-of select="$v/i/key('k', 'x')/@id, $v/key('k', 'x')/@id"/>`,
+		"tree tree")
+}

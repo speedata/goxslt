@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/text/encoding/ianaindex"
 
@@ -265,7 +266,6 @@ type TransformContext struct {
 	Stylesheet         *Stylesheet
 	MessageHandler     func(text string, terminate bool) // optional callback for xsl:message
 	msgWriter          io.Writer                         // output for xsl:message (default os.Stderr)
-	MapBuilder         *goxpath.XPathMap                 // non-nil when inside xsl:map (xsl:map-entry appends here)
 	SecondaryDocuments map[string]*goxml.XMLDocument     // href → secondary result documents
 	keyIndexCache      map[string]*keyIndex              // keyName → built index (lazy)
 	documentCache      map[string]*goxml.XMLDocument     // absolute path → loaded document (for document())
@@ -275,8 +275,6 @@ type TransformContext struct {
 	tunnelParams       map[string]goxpath.Sequence       // tunnel parameters passed to the current template (tunnel.go)
 	builtInParams      map[string]goxpath.Sequence       // parameters that the running built-in rule passes on
 	globalVars         map[string]goxpath.Sequence       // values of global variables and params (for attribute sets and keys)
-	itemSink           *itemSink                         // non-nil while a temporary fragment collects items
-	contentDocs        map[*goxml.XMLDocument]bool       // result documents: their content is node content (§5.7.1)
 	lastAtomic         map[goxml.Appender]atomicMark     // per node-content output: shape after its last atomic value
 }
 
@@ -309,51 +307,22 @@ func outputShape(out goxml.Appender) (n, tailLen int) {
 	return len(children), -1
 }
 
-// itemSink is a temporary fragment that stands for a sequence of items. It
-// records which of its children are atomic values, so that a simple content
-// constructor can tell item boundaries (XSLT 3.0 §5.7.2) and items moved on
-// to node content are separated again (§5.7.1).
-type itemSink struct {
-	doc    *goxml.XMLDocument
-	atomic map[int]bool // child index → child is an atomic value
-}
-
-// collectItems runs fn with a new item sink as the current output.
-func (ctx *TransformContext) collectItems(fn func(*itemSink) error) (*itemSink, error) {
-	sink := &itemSink{doc: &goxml.XMLDocument{}, atomic: map[int]bool{}}
-	saved := ctx.itemSink
-	ctx.itemSink = sink
-	ctx.pushOutput(sink.doc)
-	err := fn(sink)
-	ctx.popOutput()
-	ctx.itemSink = saved
-	return sink, err
-}
-
-// appendAtomic writes an atomic value to the current output as text. In the
-// content of an element or result document, adjacent atomic values are
-// separated by a single space (§5.7.1). Inside a simple content constructor
-// the value is marked as a separate item instead.
-func (ctx *TransformContext) appendAtomic(text string) {
+// appendAtomicText writes an atomic value as text to the content of a node.
+// Adjacent atomic values are separated by a single space (§5.7.1).
+func (ctx *TransformContext) appendAtomicText(text string) {
 	out := ctx.output()
-	if sc := ctx.itemSink; sc != nil && out == goxml.Appender(sc.doc) {
-		sc.atomic[len(sc.doc.Children())] = true
-	} else if ctx.isNodeContent(out) {
-		if m, ok := ctx.lastAtomic[out]; ok {
-			if n, tailLen := outputShape(out); n == m.n && tailLen == m.tailLen {
-				text = " " + text
-			}
+	if m, ok := ctx.lastAtomic[out]; ok {
+		if n, tailLen := outputShape(out); n == m.n && tailLen == m.tailLen {
+			text = " " + text
 		}
-		out.Append(goxml.CharData{Contents: text})
-		if ctx.lastAtomic == nil {
-			ctx.lastAtomic = make(map[goxml.Appender]atomicMark)
-		}
-		var m atomicMark
-		m.n, m.tailLen = outputShape(out)
-		ctx.lastAtomic[out] = m
-		return
 	}
 	out.Append(goxml.CharData{Contents: text})
+	if ctx.lastAtomic == nil {
+		ctx.lastAtomic = make(map[goxml.Appender]atomicMark)
+	}
+	var m atomicMark
+	m.n, m.tailLen = outputShape(out)
+	ctx.lastAtomic[out] = m
 }
 
 // appendText writes a text node to the current output. A zero-length text
@@ -371,51 +340,49 @@ func (ctx *TransformContext) appendText(text string) {
 }
 
 // isNodeContent reports whether out collects the content of a node, as opposed
-// to a temporary fragment that stands for a sequence.
+// to a sequence of items.
 func (ctx *TransformContext) isNodeContent(out goxml.Appender) bool {
-	switch o := out.(type) {
-	case *goxml.Element:
-		return true
-	case *goxml.XMLDocument:
-		return ctx.contentDocs[o]
-	}
-	return false
+	_, isList := out.(*itemList)
+	return !isList
 }
 
 // evalSimpleContent runs a sequence constructor and builds the string value of
 // a simple content constructor: zero-length text nodes are dropped, adjacent
 // text nodes merge, and the remaining items are joined by sep.
 func (ctx *TransformContext) evalSimpleContent(children []Instruction, sep string) (string, error) {
-	sink, err := ctx.collectItems(func(*itemSink) error {
-		for _, child := range children {
-			if err := child.Execute(ctx); err != nil {
-				return err
-			}
-		}
-		return nil
+	list, err := ctx.collectItems(func(*itemList) error {
+		return ctx.executeAll(children)
 	})
 	if err != nil {
 		return "", err
 	}
-	atomic := sink.atomic
 	var items []string
 	inText := false // last item is a text node that may grow
-	for i, child := range sink.doc.Children() {
-		if cd, ok := child.(goxml.CharData); ok && !atomic[i] {
-			if cd.Contents == "" {
-				continue
+	var add func(goxpath.Sequence)
+	add = func(seq goxpath.Sequence) {
+		for _, item := range seq {
+			switch t := item.(type) {
+			case goxml.CharData:
+				if t.Contents == "" {
+					continue
+				}
+				if inText {
+					items[len(items)-1] += t.Contents
+				} else {
+					items = append(items, t.Contents)
+					inText = true
+				}
+			case *goxpath.XPathArray:
+				for _, member := range t.Members {
+					add(member)
+				}
+			default:
+				inText = false
+				items = append(items, goxpath.ItemStringvalue(item))
 			}
-			if inText {
-				items[len(items)-1] += cd.Contents
-			} else {
-				items = append(items, cd.Contents)
-				inText = true
-			}
-			continue
 		}
-		inText = false
-		items = append(items, nodeStringValue(child))
 	}
+	add(list.items)
 	return strings.Join(items, sep), nil
 }
 
@@ -479,7 +446,6 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		SourceDoc:          sourceDoc,
 		XPath:              xp,
 		OutputStack:        []goxml.Appender{resultDoc},
-		contentDocs:        map[*goxml.XMLDocument]bool{resultDoc: true},
 		Stylesheet:         ss,
 		MessageHandler:     opts.MessageHandler,
 		msgWriter:          opts.MessageWriter,
@@ -604,11 +570,9 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 					tc.XPath.SetVariable(p.Name, arg)
 				}
 
-				// Execute function body into a fragment document.
-				fragDoc := &goxml.XMLDocument{}
-				tc.pushOutput(fragDoc)
-				err := tc.ExecuteTemplate(fdef.Body)
-				tc.popOutput()
+				list, err := tc.collectItems(func(*itemList) error {
+					return tc.ExecuteTemplate(fdef.Body)
+				})
 
 				// Restore original context.
 				tc.XPath.Ctx = origCtx
@@ -618,7 +582,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 				}
 
 				// Collect results.
-				seq := finishedItems(fragDoc)
+				seq := list.finished()
 
 				// Validate/coerce return type.
 				if fdef.As != nil {
@@ -806,7 +770,7 @@ func (instr *LiteralElement) Execute(ctx *TransformContext) error {
 	// Child elements inherit namespace declarations in XML.
 	parentDefault := ""
 	switch out := ctx.output().(type) {
-	case *goxml.XMLDocument:
+	case *goxml.XMLDocument, *itemList:
 		maps.Copy(elt.Namespaces, ctx.Stylesheet.ResultNamespaces)
 		parentDefault = elt.Namespaces[""]
 	case *goxml.Element:
@@ -1019,14 +983,8 @@ func (instr *XSLForEach) Execute(ctx *TransformContext) error {
 	}
 
 	if len(instr.Sorts) > 0 {
-		nodes := sequenceToNodes(result)
-		if err := ctx.sortNodes(nodes, instr.Sorts); err != nil {
+		if result, err = ctx.sortItems(result, instr.Sorts); err != nil {
 			return err
-		}
-		// Rebuild result from sorted nodes.
-		result = make(goxpath.Sequence, len(nodes))
-		for i, n := range nodes {
-			result[i] = n
 		}
 	}
 
@@ -1194,34 +1152,19 @@ func (instr *XSLBreak) Execute(ctx *TransformContext) error {
 }
 
 func (instr *XSLPerformSort) Execute(ctx *TransformContext) error {
-	var nodes []goxml.XMLNode
+	var items goxpath.Sequence
+	var err error
 	if instr.Select != "" {
-		result, err := ctx.evalXPath(instr.Select)
-		if err != nil {
+		if items, err = ctx.evalXPath(instr.Select); err != nil {
 			return fmt.Errorf("xsl:perform-sort select='%s': %w", instr.Select, err)
 		}
-		nodes = sequenceToNodes(result)
-	} else {
-		// Sequence constructor: execute children, capture output.
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return err
-			}
-		}
-		ctx.popOutput()
-		finishTree(fragDoc)
-		nodes = fragDoc.Children()
-	}
-	if err := ctx.sortNodes(nodes, instr.Sorts); err != nil {
+	} else if items, err = ctx.evalSequence(instr.Children); err != nil {
 		return err
 	}
-	for _, n := range nodes {
-		ctx.appendNode(n)
+	if items, err = ctx.sortItems(items, instr.Sorts); err != nil {
+		return err
 	}
-	return nil
+	return ctx.appendSequence(items)
 }
 
 func (instr *XSLForEachGroup) Execute(ctx *TransformContext) error {
@@ -1427,23 +1370,17 @@ func (instr *XSLChoose) Execute(ctx *TransformContext) error {
 // the rules for node content (§5.7.1, §9.4). With "as" it is the sequence of
 // items, to be coerced by the caller.
 func (ctx *TransformContext) variableContent(children []Instruction, tree bool) (goxpath.Sequence, error) {
-	fragDoc := &goxml.XMLDocument{}
-	if tree {
-		ctx.contentDocs[fragDoc] = true
-		defer delete(ctx.contentDocs, fragDoc)
+	if !tree {
+		return ctx.evalSequence(children)
 	}
-	ctx.pushOutput(fragDoc)
+	doc := &goxml.XMLDocument{}
+	ctx.pushOutput(doc)
 	defer ctx.popOutput()
-	for _, child := range children {
-		if err := child.Execute(ctx); err != nil {
-			return nil, err
-		}
+	if err := ctx.executeAll(children); err != nil {
+		return nil, err
 	}
-	if tree {
-		finishTree(fragDoc)
-		return goxpath.Sequence{fragDoc}, nil
-	}
-	return finishedItems(fragDoc), nil
+	finishTree(doc)
+	return goxpath.Sequence{doc}, nil
 }
 
 func (instr *XSLVariable) Execute(ctx *TransformContext) error {
@@ -1461,11 +1398,11 @@ func (instr *XSLCopyOf) Execute(ctx *TransformContext) error {
 		return fmt.Errorf("xsl:copy-of select='%s': %w", instr.Select, err)
 	}
 	for _, item := range result {
-		switch n := item.(type) {
-		case goxml.XMLNode:
-			ctx.appendNode(copyNode(n))
-		case string:
-			ctx.appendAtomic(n)
+		if n, ok := item.(goxml.XMLNode); ok {
+			item = copyNode(n)
+		}
+		if err := ctx.appendItem(item); err != nil {
+			return fmt.Errorf("xsl:copy-of select='%s': %w", instr.Select, err)
 		}
 	}
 	return nil
@@ -1476,13 +1413,8 @@ func (instr *XSLSequence) Execute(ctx *TransformContext) error {
 	if err != nil {
 		return fmt.Errorf("xsl:sequence select='%s': %w", instr.Select, err)
 	}
-	for _, item := range result {
-		switch n := item.(type) {
-		case goxml.XMLNode:
-			ctx.appendNode(n)
-		default:
-			ctx.appendAtomic(goxpath.ItemStringvalue(n))
-		}
+	if err := ctx.appendSequence(result); err != nil {
+		return fmt.Errorf("xsl:sequence select='%s': %w", instr.Select, err)
 	}
 	return nil
 }
@@ -1539,20 +1471,10 @@ func (instr *XSLComment) Execute(ctx *TransformContext) error {
 		}
 		text = result.Stringvalue()
 	} else if len(instr.Children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return err
-			}
+		var err error
+		if text, err = ctx.evalSimpleContent(instr.Children, ""); err != nil {
+			return err
 		}
-		ctx.popOutput()
-		var sb strings.Builder
-		for _, child := range fragDoc.Children() {
-			sb.WriteString(nodeStringValue(child))
-		}
-		text = sb.String()
 	}
 	ctx.output().Append(goxml.Comment{Contents: text})
 	return nil
@@ -1572,20 +1494,10 @@ func (instr *XSLProcessingInstruction) Execute(ctx *TransformContext) error {
 		}
 		text = result.Stringvalue()
 	} else if len(instr.Children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return err
-			}
+		var err error
+		if text, err = ctx.evalSimpleContent(instr.Children, ""); err != nil {
+			return err
 		}
-		ctx.popOutput()
-		var sb strings.Builder
-		for _, child := range fragDoc.Children() {
-			sb.WriteString(nodeStringValue(child))
-		}
-		text = sb.String()
 	}
 
 	ctx.output().Append(goxml.ProcInst{Target: name, Inst: []byte(text)})
@@ -1606,23 +1518,15 @@ func (instr *XSLMessage) Execute(ctx *TransformContext) error {
 		}
 		text = result.StringvalueJoin(" ")
 	} else if len(instr.Children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				if !instr.Terminate {
-					return nil
-				}
-				return err
+		// The message is a document node with this content.
+		doc, err := ctx.variableContent(instr.Children, true)
+		if err != nil {
+			if !instr.Terminate {
+				return nil
 			}
+			return err
 		}
-		ctx.popOutput()
-		var sb strings.Builder
-		for _, child := range fragDoc.Children() {
-			sb.WriteString(nodeStringValue(child))
-		}
-		text = sb.String()
+		text = doc.Stringvalue()
 	}
 
 	if ctx.MessageHandler != nil {
@@ -1852,41 +1756,42 @@ func (instr *XSLNumber) Execute(ctx *TransformContext) error {
 // XSLMap + XSLMapEntry
 // --------------------------------------------------------------------------
 
-// BuildMap evaluates all children (including xsl:map-entry and any wrapping
-// instructions like xsl:for-each) and collects the resulting map entries.
-// It sets ctx.MapBuilder so that nested XSLMapEntry.Execute calls append to
-// the map being built.
+// BuildMap evaluates the content, a sequence of maps that xsl:map-entry and
+// other instructions return, and merges the maps into one.
 func (instr *XSLMap) BuildMap(ctx *TransformContext) (*goxpath.XPathMap, error) {
+	items, err := ctx.evalSequence(instr.Children)
+	if err != nil {
+		return nil, err
+	}
 	m := &goxpath.XPathMap{}
-	prevBuilder := ctx.MapBuilder
-	ctx.MapBuilder = m
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			ctx.MapBuilder = prevBuilder
-			return nil, err
+	seen := make(map[string]bool)
+	for _, item := range items {
+		part, ok := item.(*goxpath.XPathMap)
+		if !ok {
+			return nil, fmt.Errorf("XTTE3375: the content of xsl:map must be a sequence of maps, got %T", item)
+		}
+		for _, entry := range part.Entries {
+			key := atomicKey(entry.Key)
+			if seen[key] {
+				return nil, fmt.Errorf("XTDE3365: duplicate key '%s' in xsl:map", goxpath.ItemStringvalue(entry.Key))
+			}
+			seen[key] = true
+			m.Entries = append(m.Entries, entry)
 		}
 	}
-	ctx.MapBuilder = prevBuilder
 	return m, nil
 }
 
 func (instr *XSLMap) Execute(ctx *TransformContext) error {
-	// When used directly in output (not inside xsl:variable), build the map
-	// and serialize its entries as text.
 	m, err := instr.BuildMap(ctx)
 	if err != nil {
 		return err
 	}
-	// Maps used outside xsl:variable are stringified.
-	ctx.output().Append(goxml.CharData{Contents: fmt.Sprintf("%v", m)})
-	return nil
+	return ctx.appendItem(m)
 }
 
+// Execute returns a map with a single entry.
 func (instr *XSLMapEntry) Execute(ctx *TransformContext) error {
-	if ctx.MapBuilder == nil {
-		return fmt.Errorf("xsl:map-entry used outside xsl:map")
-	}
-	// Evaluate key.
 	keyResult, err := ctx.evalXPath(instr.Key)
 	if err != nil {
 		return fmt.Errorf("xsl:map-entry key='%s': %w", instr.Key, err)
@@ -1895,27 +1800,16 @@ func (instr *XSLMapEntry) Execute(ctx *TransformContext) error {
 	if len(keyResult) > 0 {
 		key = keyResult[0]
 	}
-	// Evaluate value.
 	var value goxpath.Sequence
 	if instr.Select != "" {
 		value, err = ctx.evalXPath(instr.Select)
 		if err != nil {
 			return fmt.Errorf("xsl:map-entry select='%s': %w", instr.Select, err)
 		}
-	} else if len(instr.Children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, c := range instr.Children {
-			if err := c.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return err
-			}
-		}
-		ctx.popOutput()
-		value = finishedItems(fragDoc)
+	} else if value, err = ctx.evalSequence(instr.Children); err != nil {
+		return err
 	}
-	ctx.MapBuilder.Entries = append(ctx.MapBuilder.Entries, goxpath.MapEntry{Key: key, Value: value})
-	return nil
+	return ctx.appendItem(&goxpath.XPathMap{Entries: []goxpath.MapEntry{{Key: key, Value: value}}})
 }
 
 // --------------------------------------------------------------------------
@@ -1939,7 +1833,6 @@ func (instr *XSLResultDocument) Execute(ctx *TransformContext) error {
 	}
 
 	secDoc := &goxml.XMLDocument{}
-	ctx.contentDocs[secDoc] = true
 	ctx.pushOutput(secDoc)
 	for _, child := range instr.Children {
 		if err := child.Execute(ctx); err != nil {
@@ -2013,10 +1906,7 @@ func (instr *XSLTry) Execute(ctx *TransformContext) error {
 		if err != nil {
 			tryErr = err
 		} else {
-			text := result.Stringvalue()
-			if text != "" {
-				ctx.output().Append(goxml.CharData{Contents: text})
-			}
+			tryErr = ctx.appendSequence(result)
 		}
 	} else {
 		for _, child := range instr.Children {
@@ -2045,6 +1935,8 @@ func (instr *XSLTry) Execute(ctx *TransformContext) error {
 func catchMatchesError(errors string, err error) bool {
 	errMsg := err.Error()
 	for code := range strings.FieldsSeq(errors) {
+		// Compare the local name only: err:XTDE0560, *:XTDE0560, Q{...}XTDE0560.
+		code = code[strings.LastIndexAny(code, ":}")+1:]
 		if code == "*" || strings.Contains(errMsg, code) {
 			return true
 		}
@@ -2058,11 +1950,7 @@ func (catch *XSLCatch) execute(ctx *TransformContext) error {
 		if err != nil {
 			return fmt.Errorf("xsl:catch select='%s': %w", catch.Select, err)
 		}
-		text := result.Stringvalue()
-		if text != "" {
-			ctx.output().Append(goxml.CharData{Contents: text})
-		}
-		return nil
+		return ctx.appendSequence(result)
 	}
 	for _, child := range catch.Children {
 		if err := child.Execute(ctx); err != nil {
@@ -2098,20 +1986,10 @@ func (instr *XSLNamespace) Execute(ctx *TransformContext) error {
 		}
 		uri = result.Stringvalue()
 	} else if len(instr.Children) > 0 {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.popOutput()
-				return err
-			}
+		var err error
+		if uri, err = ctx.evalSimpleContent(instr.Children, ""); err != nil {
+			return err
 		}
-		ctx.popOutput()
-		var sb strings.Builder
-		for _, child := range fragDoc.Children() {
-			sb.WriteString(nodeStringValue(child))
-		}
-		uri = sb.String()
 	}
 
 	// Add namespace to current output element, or create a namespace node
@@ -2161,6 +2039,9 @@ func (tc *TransformContext) evalAVT(avt AVT) (string, error) {
 // --------------------------------------------------------------------------
 
 func (instr *XSLCopy) Execute(ctx *TransformContext) error {
+	if ctx.CurrentItem != nil {
+		return ctx.appendItem(ctx.CurrentItem)
+	}
 	if ctx.CurrentNode == nil {
 		return nil
 	}
@@ -2182,11 +2063,14 @@ func (instr *XSLCopy) Execute(ctx *TransformContext) error {
 		}
 		ctx.popOutput()
 	case *goxml.Attribute:
-		if elt, ok := ctx.output().(*goxml.Element); ok {
-			elt.SetAttribute(xml.Attr{
+		switch out := ctx.output().(type) {
+		case *goxml.Element:
+			out.SetAttribute(xml.Attr{
 				Name:  xml.Name{Local: n.Name, Space: n.Namespace},
 				Value: n.Value,
 			})
+		case *itemList:
+			out.Append(copyNode(n))
 		}
 	case goxml.CharData:
 		ctx.output().Append(goxml.CharData{Contents: n.Contents})
@@ -2249,30 +2133,23 @@ func (instr *XSLAttribute) Execute(ctx *TransformContext) error {
 				return nil
 			}
 		}
-		// No element child: store the attribute as a standalone attribute node
-		// in the fragment document. This supports xsl:variable as="attribute()".
-		nsURI, _ := ctx.evalAVT(instr.Namespace)
-		attr := &goxml.Attribute{Name: name, Value: value, Namespace: nsURI}
-		o.Append(attr)
-		return nil
+		return ctx.appendStandaloneAttribute(instr, name, value)
+	case *itemList:
+		return ctx.appendStandaloneAttribute(instr, name, value)
 	default:
 		return fmt.Errorf("xsl:attribute '%s': output is not an element (%T)", name, output)
 	}
 	return nil
 }
 
-// nodeStringValue returns the string value of a node (for RTF text extraction).
-func nodeStringValue(n goxml.XMLNode) string {
-	switch t := n.(type) {
-	case goxml.CharData:
-		return t.Contents
-	case *goxml.Element:
-		return t.Stringvalue()
-	case *goxml.XMLDocument:
-		return t.Stringvalue()
-	default:
-		return ""
+// appendStandaloneAttribute appends an attribute node without a parent.
+func (ctx *TransformContext) appendStandaloneAttribute(instr *XSLAttribute, name, value string) error {
+	nsURI, err := ctx.evalAVT(instr.Namespace)
+	if err != nil {
+		return fmt.Errorf("xsl:attribute namespace: %w", err)
 	}
+	ctx.output().Append(&goxml.Attribute{Name: name, Value: value, Namespace: nsURI})
+	return nil
 }
 
 // --------------------------------------------------------------------------
@@ -2312,31 +2189,19 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 	// If the template has a declared return type (as attribute), capture
 	// output in a fragment and validate the result type (XTTE0505).
 	if tmpl.As != nil {
-		fragDoc := &goxml.XMLDocument{}
-		ctx.pushOutput(fragDoc)
-		err := ctx.ExecuteTemplate(tmpl)
-		ctx.popOutput()
+		list, err := ctx.collectItems(func(*itemList) error {
+			return ctx.ExecuteTemplate(tmpl)
+		})
 		ctx.XPath.Ctx = origCtx
 		if err != nil {
 			return err
 		}
-		var seq goxpath.Sequence
-		for _, child := range fragDoc.Children() {
-			seq = append(seq, child)
-		}
-		seq, err = coerceSequence(tmpl.As, seq)
+		seq, err := coerceSequence(tmpl.As, list.items)
 		if err != nil {
 			return fmt.Errorf("XTTE0505: xsl:call-template name='%s': return type %w", instr.Name, err)
 		}
 		// Write the coerced result back to the actual output.
-		for _, item := range seq {
-			if node, ok := item.(goxml.XMLNode); ok {
-				ctx.appendNode(node)
-			} else {
-				ctx.appendAtomic(fmt.Sprintf("%v", item))
-			}
-		}
-		return nil
+		return ctx.appendSequence(seq)
 	}
 
 	err = ctx.ExecuteTemplate(tmpl)
@@ -2508,12 +2373,43 @@ func (ctx *TransformContext) bindParams(params []TemplateParam, values map[strin
 }
 
 // --------------------------------------------------------------------------
-// sortNodes sorts a slice of nodes in-place using sort keys.
+// sortNodes and sortItems sort nodes or items using sort keys.
 // --------------------------------------------------------------------------
 
+// itemTime returns the point in time of an xs:dateTime, xs:date or xs:time.
+func itemTime(item goxpath.Item) (time.Time, bool) {
+	switch t := item.(type) {
+	case goxpath.XSDateTime:
+		return time.Time(t), true
+	case goxpath.XSDate:
+		return time.Time(t), true
+	case goxpath.XSTime:
+		return time.Time(t), true
+	}
+	return time.Time{}, false
+}
+
+// sortNodes sorts nodes in place.
 func (tc *TransformContext) sortNodes(nodes []goxml.XMLNode, sorts []SortKey) error {
-	if len(nodes) == 0 || len(sorts) == 0 {
-		return nil
+	items := make(goxpath.Sequence, len(nodes))
+	for i, n := range nodes {
+		items[i] = n
+	}
+	items, err := tc.sortItems(items, sorts)
+	if err != nil {
+		return err
+	}
+	for i, item := range items {
+		nodes[i] = item.(goxml.XMLNode)
+	}
+	return nil
+}
+
+// sortItems returns the items in sorted order. It does not change its
+// argument, which may be the value of a variable.
+func (tc *TransformContext) sortItems(items goxpath.Sequence, sorts []SortKey) (goxpath.Sequence, error) {
+	if len(items) == 0 || len(sorts) == 0 {
+		return items, nil
 	}
 
 	// Resolve AVT values for sort keys (order, data-type, case-order).
@@ -2529,19 +2425,19 @@ func (tc *TransformContext) sortNodes(nodes []goxml.XMLNode, sorts []SortKey) er
 	for j, sk := range sorts {
 		order, err := tc.evalAVT(sk.Order)
 		if err != nil {
-			return fmt.Errorf("xsl:sort order: %w", err)
+			return nil, fmt.Errorf("xsl:sort order: %w", err)
 		}
 		if order == "" {
 			order = "ascending"
 		}
 		dataType, err := tc.evalAVT(sk.DataType)
 		if err != nil {
-			return fmt.Errorf("xsl:sort data-type: %w", err)
+			return nil, fmt.Errorf("xsl:sort data-type: %w", err)
 		}
 		caseOrder, _ := tc.evalAVT(sk.CaseOrder)
 		coll, err := resolveSortCollation(tc, sk, caseOrder)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		resolved[j] = resolvedSort{
 			Select: sk.Select, Order: order, DataType: dataType,
@@ -2555,14 +2451,20 @@ func (tc *TransformContext) sortNodes(nodes []goxml.XMLNode, sorts []SortKey) er
 		str       string
 		num       float64
 		isNumeric bool
+		time      time.Time
+		isTime    bool
 	}
-	vals := make([][]sortVal, len(nodes))
+	vals := make([][]sortVal, len(items))
 	origXPCtx := tc.XPath.Ctx
-	seqLen := len(nodes)
-	for i, node := range nodes {
+	seqLen := len(items)
+	for i, item := range items {
 		vals[i] = make([]sortVal, len(sorts))
-		prevNode := tc.CurrentNode
-		tc.CurrentNode = node
+		prevNode, prevItem := tc.CurrentNode, tc.CurrentItem
+		if node, ok := item.(goxml.XMLNode); ok {
+			tc.CurrentNode, tc.CurrentItem = node, nil
+		} else {
+			tc.CurrentItem = item
+		}
 		for j, rs := range resolved {
 			// Use a fresh XPath context for each evaluation to avoid state leaks.
 			tc.XPath.Ctx = goxpath.CopyContext(origXPCtx)
@@ -2571,18 +2473,19 @@ func (tc *TransformContext) sortNodes(nodes []goxml.XMLNode, sorts []SortKey) er
 			tc.XPath.Ctx.SetSize(seqLen)
 			result, err := tc.evalXPath(rs.Select)
 			if err != nil {
-				tc.CurrentNode = prevNode
+				tc.CurrentNode, tc.CurrentItem = prevNode, prevItem
 				tc.XPath.Ctx = origXPCtx
-				return fmt.Errorf("xsl:sort select='%s': %w", rs.Select, err)
+				return nil, fmt.Errorf("xsl:sort select='%s': %w", rs.Select, err)
 			}
 			// Detect numeric values: if data-type is explicitly "number" or if
 			// it was not set and the result is a numeric type, use numeric sorting.
 			isNumeric := rs.DataType == "number"
 			if !isNumeric && rs.AutoNumeric && len(result) == 1 {
 				switch result[0].(type) {
-				case float64, int, goxpath.XSDouble, goxpath.XSFloat, goxpath.XSInteger:
+				case float64, int, goxpath.XSDouble, goxpath.XSFloat, goxpath.XSDecimal, goxpath.XSInteger:
 					isNumeric = true
 				}
+				vals[i][j].time, vals[i][j].isTime = itemTime(result[0])
 			}
 			s := result.Stringvalue()
 			vals[i][j].str = s
@@ -2601,13 +2504,13 @@ func (tc *TransformContext) sortNodes(nodes []goxml.XMLNode, sorts []SortKey) er
 				vals[i][j].num = f
 			}
 		}
-		tc.CurrentNode = prevNode
+		tc.CurrentNode, tc.CurrentItem = prevNode, prevItem
 	}
 	tc.XPath.Ctx = origXPCtx
 
 	// Build indices and sort them (avoids the vals/nodes index mismatch when
 	// sort.SliceStable swaps nodes in place).
-	indices := make([]int, len(nodes))
+	indices := make([]int, len(items))
 	for i := range indices {
 		indices[i] = i
 	}
@@ -2634,6 +2537,8 @@ func (tc *TransformContext) sortNodes(nodes []goxml.XMLNode, sorts []SortKey) er
 				default:
 					cmp = 0
 				}
+			} else if va.isTime && vb.isTime {
+				cmp = va.time.Compare(vb.time)
 			} else {
 				cmp = rs.Coll.Compare(va.str, vb.str)
 			}
@@ -2646,13 +2551,11 @@ func (tc *TransformContext) sortNodes(nodes []goxml.XMLNode, sorts []SortKey) er
 		}
 		return false
 	})
-	// Rearrange nodes according to sorted indices.
-	sorted := make([]goxml.XMLNode, len(nodes))
+	sorted := make(goxpath.Sequence, len(items))
 	for i, idx := range indices {
-		sorted[i] = nodes[idx]
+		sorted[i] = items[idx]
 	}
-	copy(nodes, sorted)
-	return nil
+	return sorted, nil
 }
 
 // --------------------------------------------------------------------------
@@ -2752,11 +2655,14 @@ func (b *ShallowCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) 
 	case goxml.CharData:
 		ctx.output().Append(goxml.CharData{Contents: n.Contents})
 	case *goxml.Attribute:
-		if elt, ok := ctx.output().(*goxml.Element); ok {
-			elt.SetAttribute(xml.Attr{
+		switch out := ctx.output().(type) {
+		case *goxml.Element:
+			out.SetAttribute(xml.Attr{
 				Name:  xml.Name{Local: n.Name, Space: n.Namespace},
 				Value: n.Value,
 			})
+		case *itemList:
+			out.Append(copyNode(n))
 		}
 	case goxml.Comment:
 		ctx.output().Append(goxml.Comment{Contents: n.Contents})

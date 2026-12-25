@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/speedata/goxml"
@@ -535,12 +536,13 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				}
 			}
 			cc.ss.Keys = append(cc.ss.Keys, KeyDefinition{
-				Name:      expandedName,
-				Match:     pat,
-				Use:       use,
-				Children:  children,
-				Composite: composite,
-				BaseURI:   staticBaseURI(cc.moduleURI, elt),
+				Name:                expandedName,
+				Match:               pat,
+				Use:                 use,
+				Children:            children,
+				Composite:           composite,
+				BackwardsCompatible: effectiveVersion(elt) < 2,
+				BaseURI:             staticBaseURI(cc.moduleURI, elt),
 			})
 		case "mode":
 			name := attrValue(elt, "name")
@@ -2193,6 +2195,18 @@ func parseNameTest(name string, kind NodeKind, namespaces map[string]string) (Pa
 		return &NamespaceWildcardTest{NamespaceURI: nsURI, Kind: kind}, nil
 	}
 	return &NameTest{LocalName: local, NamespaceURI: nsURI, Kind: kind}, nil
+}
+
+// effectiveVersion returns the effective version of an XSLT element: the
+// version attribute of the element or its nearest ancestor (XSLT 3.0 §3.9). It
+// is 3 if there is none.
+func effectiveVersion(elt *goxml.Element) float64 {
+	for e, ok := elt, true; ok && e != nil; e, ok = e.Parent.(*goxml.Element) {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(attrValue(e, "version")), 64); err == nil {
+			return v
+		}
+	}
+	return 3
 }
 
 // patternNamespaces returns the namespaces for the patterns of the XSLT

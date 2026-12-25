@@ -9,20 +9,21 @@ import (
 	"github.com/speedata/goxpath"
 )
 
-// keyIndex maps the key values of one xsl:key name to the matching nodes.
-// Values are compared as strings.
+// keyIndex maps the key values of one xsl:key name to the matching nodes. The
+// values are compared by type (see atomicKey).
 type keyIndex struct {
 	entries   map[string][]goxml.XMLNode
 	composite bool
+	asStrings bool // XSLT 1.0 behavior: compare the string values
 }
 
 func (tc *TransformContext) newKeyIndex(keyName string) *keyIndex {
 	idx := &keyIndex{entries: make(map[string][]goxml.XMLNode)}
 	for _, kd := range tc.Stylesheet.Keys {
-		// All declarations of a name agree on composite (XTSE1222).
 		if kd.Name == keyName {
+			// All declarations of a name agree on composite (XTSE1222).
 			idx.composite = kd.Composite
-			break
+			idx.asStrings = idx.asStrings || kd.BackwardsCompatible
 		}
 	}
 	return idx
@@ -31,17 +32,24 @@ func (tc *TransformContext) newKeyIndex(keyName string) *keyIndex {
 // entryKeys returns the index entries for a key value: one for each item, or
 // with composite="yes" a single one for the whole sequence.
 func (idx *keyIndex) entryKeys(value goxpath.Sequence) []string {
-	if !idx.composite {
-		keys := make([]string, len(value))
-		for i, item := range value {
-			keys[i] = goxpath.ItemStringvalue(item)
+	keys := make([]string, 0, len(value))
+	for _, item := range flattenArrays(value) {
+		switch {
+		case idx.asStrings:
+			keys = append(keys, goxpath.ItemStringvalue(item))
+		case !idx.composite && isNaN(item):
+			// Single values are compared with eq, where NaN equals nothing,
+			// composite ones with deep-equal().
+		default:
+			keys = append(keys, atomicKey(item))
 		}
+	}
+	if !idx.composite {
 		return keys
 	}
 	// The lengths keep ("ab", "c") and ("a", "bc") apart.
 	var sb strings.Builder
-	for _, item := range value {
-		s := goxpath.ItemStringvalue(item)
+	for _, s := range keys {
 		sb.WriteString(strconv.Itoa(len(s)))
 		sb.WriteByte(':')
 		sb.WriteString(s)
@@ -158,16 +166,18 @@ func (tc *TransformContext) registerKeyFunction(ss *Stylesheet) {
 				}
 			} else {
 				// 2-arg form: determine document root from context node.
-				var docRoot *goxml.XMLDocument
+				var docRoot goxml.XMLNode
 				ctxSeq := xpCtx.GetContextSequence()
 				if len(ctxSeq) > 0 {
 					if node, ok := ctxSeq[0].(goxml.XMLNode); ok {
-						if dr, ok := documentRoot(node).(*goxml.XMLDocument); ok {
-							docRoot = dr
+						// Text nodes and the like do not know their parent.
+						switch r := documentRoot(node).(type) {
+						case *goxml.XMLDocument, *goxml.Element:
+							docRoot = r
 						}
 					}
 				}
-				if docRoot == nil || docRoot == tc.SourceDoc {
+				if docRoot == nil || docRoot == goxml.XMLNode(tc.SourceDoc) {
 					// Source document: use cache.
 					var ok bool
 					idx, ok = tc.keyIndexCache[keyName]

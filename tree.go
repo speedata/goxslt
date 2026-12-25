@@ -4,7 +4,6 @@ import (
 	"maps"
 
 	"github.com/speedata/goxml"
-	"github.com/speedata/goxpath"
 )
 
 // Construction of trees. The nodes that instructions create have no ID while
@@ -24,38 +23,35 @@ func finishTree(doc *goxml.XMLDocument) {
 
 func finishNodes(nodes []goxml.XMLNode) {
 	for i, n := range nodes {
-		if n.GetID() != 0 {
-			continue
-		}
-		switch t := n.(type) {
-		case *goxml.XMLDocument:
-			finishTree(t)
-		case *goxml.Element:
-			t.ID = goxml.NewID()
-			finishNodes(t.Children())
-		case *goxml.Attribute:
-			t.ID = goxml.NewID()
-		case goxml.CharData:
-			t.ID = goxml.NewID()
-			nodes[i] = t
-		case goxml.Comment:
-			t.ID = goxml.NewID()
-			nodes[i] = t
-		case goxml.ProcInst:
-			t.ID = goxml.NewID()
-			nodes[i] = t
-		}
+		nodes[i] = finishNode(n)
 	}
 }
 
-// finishedItems returns the children of a temporary fragment as a sequence.
-func finishedItems(fragDoc *goxml.XMLDocument) goxpath.Sequence {
-	finishTree(fragDoc)
-	var seq goxpath.Sequence
-	for _, child := range fragDoc.Children() {
-		seq = append(seq, child)
+// finishNode gives a new node and its descendants IDs. It returns the node,
+// because some node types are values.
+func finishNode(n goxml.XMLNode) goxml.XMLNode {
+	if n.GetID() != 0 {
+		return n
 	}
-	return seq
+	switch t := n.(type) {
+	case *goxml.XMLDocument:
+		finishTree(t)
+	case *goxml.Element:
+		t.ID = goxml.NewID()
+		finishNodes(t.Children())
+	case *goxml.Attribute:
+		t.ID = goxml.NewID()
+	case goxml.CharData:
+		t.ID = goxml.NewID()
+		return t
+	case goxml.Comment:
+		t.ID = goxml.NewID()
+		return t
+	case goxml.ProcInst:
+		t.ID = goxml.NewID()
+		return t
+	}
+	return n
 }
 
 // copyNode returns a deep copy of n. The copy is new: it has no parent and no
@@ -102,17 +98,10 @@ func copyNode(n goxml.XMLNode) goxml.XMLNode {
 
 // appendNode appends a node to the current output. In the content of a node,
 // a document node is replaced by its children, and nodes of finished trees
-// are copied (XSLT 3.0 §5.7.1). In a fragment that stands for a sequence, the
-// node keeps its identity and its parent.
+// are copied (XSLT 3.0 §5.7.1). In a sequence of items, the node keeps its identity and its parent.
 func (ctx *TransformContext) appendNode(n goxml.XMLNode) {
 	out := ctx.output()
 	if !ctx.isNodeContent(out) {
-		if elt, ok := n.(*goxml.Element); ok && elt.ID != 0 {
-			parent := elt.Parent
-			out.Append(elt)
-			elt.Parent = parent
-			return
-		}
 		out.Append(n)
 		return
 	}
@@ -136,11 +125,9 @@ func (ctx *TransformContext) constructDocument(body func() error) error {
 		return body()
 	}
 	doc := &goxml.XMLDocument{}
-	ctx.contentDocs[doc] = true
 	ctx.pushOutput(doc)
 	err := body()
 	ctx.popOutput()
-	delete(ctx.contentDocs, doc)
 	if err != nil {
 		return err
 	}
