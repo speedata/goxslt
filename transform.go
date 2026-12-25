@@ -272,6 +272,7 @@ type TransformContext struct {
 	recursionDepth     int                               // current template recursion depth
 	buildingKeyIndex   map[string]bool                   // guards against recursive key index building
 	CurrentRule        *Rule                             // currently executing template rule (for xsl:next-match)
+	globalVars         map[string]goxpath.Sequence       // values of global variables and params (for attribute sets)
 }
 
 // keyIndex holds a pre-built index mapping string key values to matching nodes
@@ -408,6 +409,17 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 			v := decl.Var
 			if err := v.Execute(tc); err != nil {
 				return nil, fmt.Errorf("xsl:variable name='%s': %w", v.Name, err)
+			}
+		}
+	}
+
+	// Remember the global values: attribute sets see only these.
+	if len(ss.AttributeSets) > 0 {
+		tc.globalVars = make(map[string]goxpath.Sequence, len(ss.GlobalDecls))
+		for _, decl := range ss.GlobalDecls {
+			name := declName(decl)
+			if val, ok := xp.GetVariable(name); ok {
+				tc.globalVars[name] = val
 			}
 		}
 	}
@@ -684,6 +696,16 @@ func (instr *LiteralElement) Execute(ctx *TransformContext) error {
 	// Child elements inherit namespace declarations in XML.
 	if _, isDoc := ctx.output().(*goxml.XMLDocument); isDoc {
 		maps.Copy(elt.Namespaces, ctx.Stylesheet.ResultNamespaces)
+	}
+	// Attributes from attribute sets come first, so that the element's own
+	// attributes override them.
+	if len(instr.UseAttributeSets) > 0 {
+		ctx.pushOutput(elt)
+		err := ctx.applyAttributeSets(instr.UseAttributeSets)
+		ctx.popOutput()
+		if err != nil {
+			return err
+		}
 	}
 	for _, attr := range instr.Attributes {
 		val, err := ctx.evalAVT(attr.Value)
@@ -1507,6 +1529,9 @@ func (instr *XSLElement) Execute(ctx *TransformContext) error {
 	ctx.output().Append(elt)
 
 	ctx.pushOutput(elt)
+	if err := ctx.applyAttributeSets(instr.UseAttributeSets); err != nil {
+		return err
+	}
 	for _, child := range instr.Children {
 		if err := child.Execute(ctx); err != nil {
 			return err
@@ -2206,6 +2231,9 @@ func (instr *XSLCopy) Execute(ctx *TransformContext) error {
 		maps.Copy(elt.Namespaces, n.Namespaces)
 		ctx.output().Append(elt)
 		ctx.pushOutput(elt)
+		if err := ctx.applyAttributeSets(instr.UseAttributeSets); err != nil {
+			return err
+		}
 		for _, child := range instr.Children {
 			if err := child.Execute(ctx); err != nil {
 				return err
@@ -2251,7 +2279,13 @@ func (instr *XSLAttribute) Execute(ctx *TransformContext) error {
 		if err != nil {
 			return fmt.Errorf("xsl:attribute select='%s': %w", instr.Select, err)
 		}
-		value = result.Stringvalue()
+		sep := " "
+		if instr.Separator != nil {
+			if sep, err = ctx.evalAVT(*instr.Separator); err != nil {
+				return fmt.Errorf("xsl:attribute separator: %w", err)
+			}
+		}
+		value = result.StringvalueJoin(sep)
 	} else if len(instr.Children) > 0 {
 		fragDoc := &goxml.XMLDocument{}
 		ctx.pushOutput(fragDoc)

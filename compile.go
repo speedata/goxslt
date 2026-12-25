@@ -75,6 +75,7 @@ type compileContext struct {
 	basePath     string          // directory for resolving relative hrefs
 	expandText   bool            // current expand-text setting (XSLT 3.0 TVT)
 	allModeRules []allModeRule   // templates with mode="#all"
+	attrSetRefs  []attrSetRef    // use-attribute-sets references, checked at the end
 }
 
 // Compile parses an XSLT stylesheet (already parsed as a goxml document) and
@@ -104,6 +105,9 @@ func Compile(xsltDoc *goxml.XMLDocument) (*Stylesheet, error) {
 
 	ss.UndeclaredMode = NewMode("", &TextOnlyCopyRuleSet{})
 	cc.addAllModeRules(ss.UndeclaredMode)
+	if err := cc.finishAttributeSets(); err != nil {
+		return nil, err
+	}
 	finalizeStylesheet(ss)
 
 	return ss, nil
@@ -263,6 +267,9 @@ func CompileFile(xsltPath string) (*Stylesheet, error) {
 
 	ss.UndeclaredMode = NewMode("", &TextOnlyCopyRuleSet{})
 	cc.addAllModeRules(ss.UndeclaredMode)
+	if err := cc.finishAttributeSets(); err != nil {
+		return nil, err
+	}
 	finalizeStylesheet(ss)
 
 	ss.BasePath = filepath.Dir(absPath)
@@ -377,6 +384,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 		if eltNS != xslNS {
 			continue
 		}
+		cc.collectAttributeSetRefs(elt)
 
 		switch elt.Name {
 		case "import":
@@ -405,6 +413,10 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			}
 		case "function":
 			if err := cc.compileFunction(elt); err != nil {
+				return err
+			}
+		case "attribute-set":
+			if err := cc.compileAttributeSet(elt); err != nil {
 				return err
 			}
 		case "param":
@@ -608,15 +620,16 @@ type Stylesheet struct {
 	UndeclaredMode   *Mode // templates with mode="#all", for modes no template or xsl:mode names
 	Output           OutputProperties
 	NamedTemplates   map[string]*TemplateBody
-	Functions        map[string]*FunctionDef // key = "namespace localname"
-	Keys             []KeyDefinition         // xsl:key declarations
-	Namespaces       map[string]string       // prefix → URI from root element
-	ResultNamespaces map[string]string       // prefix → URI to propagate to output elements
-	GlobalParams     []TemplateParam         // top-level xsl:param declarations
-	GlobalVars       []XSLVariable           // top-level xsl:variable declarations
-	GlobalDecls      []GlobalDecl            // params and variables in declaration order
-	BasePath         string                  // directory for resolving document() URIs
-	StylesheetDoc    *goxml.XMLDocument      // parsed stylesheet document (for document(''))
+	Functions        map[string]*FunctionDef  // key = "namespace localname"
+	Keys             []KeyDefinition          // xsl:key declarations
+	Namespaces       map[string]string        // prefix → URI from root element
+	ResultNamespaces map[string]string        // prefix → URI to propagate to output elements
+	GlobalParams     []TemplateParam          // top-level xsl:param declarations
+	GlobalVars       []XSLVariable            // top-level xsl:variable declarations
+	GlobalDecls      []GlobalDecl             // params and variables in declaration order
+	BasePath         string                   // directory for resolving document() URIs
+	StylesheetDoc    *goxml.XMLDocument       // parsed stylesheet document (for document(''))
+	AttributeSets    map[string]*AttributeSet // xsl:attribute-set declarations by expanded name
 }
 
 // GlobalDecl represents a top-level parameter or variable in declaration order.
@@ -946,7 +959,10 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		if err != nil {
 			return nil, err
 		}
-		return &XSLCopy{Children: children}, nil
+		return &XSLCopy{
+			UseAttributeSets: parseAttributeSetNames(attrValue(elt, "use-attribute-sets"), elt.Namespaces),
+			Children:         children,
+		}, nil
 
 	case "attribute":
 		return compileAttribute(elt, expandText, namespaces)
@@ -1259,7 +1275,12 @@ func compileLiteralElement(elt *goxml.Element, expandText bool, namespaces ...ma
 	}
 
 	var attrs []LiteralAttribute
+	var useAttributeSets []string
 	for _, attr := range elt.Attributes() {
+		if attr.Name == "use-attribute-sets" && attr.Namespace == xslNS {
+			useAttributeSets = parseAttributeSetNames(attr.Value, elt.Namespaces)
+			continue
+		}
 		// Skip xmlns declarations and xsl:expand-text.
 		if attr.Name == "xmlns" || strings.HasPrefix(attr.Name, "xmlns:") {
 			continue
@@ -1292,11 +1313,12 @@ func compileLiteralElement(elt *goxml.Element, expandText bool, namespaces ...ma
 	}
 
 	return &LiteralElement{
-		Name:       elt.Name,
-		Namespace:  elt.Namespaces[elt.Prefix],
-		Prefix:     elt.Prefix,
-		Attributes: attrs,
-		Children:   children,
+		Name:             elt.Name,
+		Namespace:        elt.Namespaces[elt.Prefix],
+		Prefix:           elt.Prefix,
+		Attributes:       attrs,
+		UseAttributeSets: useAttributeSets,
+		Children:         children,
 	}, nil
 }
 
@@ -1413,7 +1435,18 @@ func compileAttribute(elt *goxml.Element, expandText bool, namespaces map[string
 			return nil, err
 		}
 	}
-	return &XSLAttribute{Name: nameAVT, Namespace: nsAVT, Select: sel, Children: children}, nil
+	var sepAVT *AVT
+	for _, attr := range elt.Attributes() {
+		if attr.Name == "separator" && attr.Namespace == "" {
+			avt, err := parseAVT(attr.Value)
+			if err != nil {
+				return nil, fmt.Errorf("XSLT: error parsing separator AVT in xsl:attribute: %w", err)
+			}
+			sepAVT = &avt
+			break
+		}
+	}
+	return &XSLAttribute{Name: nameAVT, Namespace: nsAVT, Select: sel, Children: children, Separator: sepAVT}, nil
 }
 
 // compileCallTemplate compiles an xsl:call-template element.
@@ -2214,7 +2247,12 @@ func compileElement(elt *goxml.Element, expandText bool, namespaces map[string]s
 	if err != nil {
 		return nil, err
 	}
-	return &XSLElement{Name: nameAVT, Namespace: nsAVT, Children: children}, nil
+	return &XSLElement{
+		Name:             nameAVT,
+		Namespace:        nsAVT,
+		UseAttributeSets: parseAttributeSetNames(attrValue(elt, "use-attribute-sets"), elt.Namespaces),
+		Children:         children,
+	}, nil
 }
 
 // compileNamespace compiles an xsl:namespace instruction.

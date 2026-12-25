@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1377,12 +1378,42 @@ func w3cResolveAssertXML(ax w3cAssertXML, baseDir string) (string, error) {
 	return ax.Content, nil
 }
 
-// w3cNormalizeXML parses and re-serializes XML to normalize whitespace differences.
+// w3cNormalizeXML parses and re-serializes XML to normalize whitespace
+// differences. Attributes are put in a fixed order, because their order
+// is not significant in XML (assert-xml compares with deep-equal).
 func w3cNormalizeXML(s string) string {
 	s = strings.TrimSpace(s)
 	doc, err := goxml.Parse(strings.NewReader(s))
 	if err != nil {
 		return s
 	}
+	w3cSortAttributes(doc)
 	return doc.ToXML()
+}
+
+// w3cSortAttributes orders the attributes of every element in the tree by
+// namespace URI and local name. SetAttribute removes an attribute of the
+// same name and appends the new one, so setting them again in sorted order
+// leaves them sorted.
+func w3cSortAttributes(n goxml.XMLNode) {
+	elt, ok := n.(*goxml.Element)
+	if ok {
+		attrs := slices.Clone(elt.Attributes())
+		slices.SortFunc(attrs, func(a, b *goxml.Attribute) int {
+			if c := strings.Compare(a.Namespace, b.Namespace); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Name, b.Name)
+		})
+		for _, a := range attrs {
+			local := a.Name
+			if a.Prefix != "" {
+				local = a.Prefix + ":" + a.Name
+			}
+			elt.SetAttribute(xml.Attr{Name: xml.Name{Space: a.Namespace, Local: local}, Value: a.Value})
+		}
+	}
+	for _, c := range n.Children() {
+		w3cSortAttributes(c)
+	}
 }

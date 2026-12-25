@@ -3,6 +3,11 @@
 Stand: goxslt `0dde4ce`, goxpath v1.0.24, goxml v1.0.13, gebaut ohne
 `go.work` (wie die CI). Laufzeit 528 s, maximal 10,9 GB RSS.
 
+**Nachtrag:** Mit `xsl:attribute-set`, `separator` an `xsl:attribute
+select` und einem Harness, der Attribute vor dem Vergleich sortiert,
+bestehen 4485 Fälle (+66, keine Regression). decl/attribute-set steht
+bei 43 von 48; die Tabellen unten zeigen den Stand davor.
+
 ## Gesamtergebnis
 
 | Metrik | Wert |
@@ -99,7 +104,7 @@ jeder davon allein daran scheitert, zeigt aber die Größenordnung.
 | Tunnel-Parameter | 242 | fehlt |
 | `xsl:number` | 221 | vorhanden, viele Lücken |
 | Shadow-Attribute (`_select=` usw.) | 151 | fehlt |
-| `xsl:attribute-set` / `use-attribute-sets` | 81 | **fehlt komplett** |
+| `xsl:attribute-set` / `use-attribute-sets` | 81 | seit dem Nachtrag umgesetzt |
 | `xsl:on-empty` / `xsl:on-non-empty` | 90 | nur Platzhalter, `select` wird ignoriert |
 | `copy-namespaces` | 26 | fehlt |
 | `[xsl:]default-mode` | 22 | fehlt |
@@ -133,7 +138,7 @@ und betreffen zusammen fast 100 Fälle.
 
 ## Empfohlene Reihenfolge
 
-1. **`xsl:attribute-set`** — fehlt komplett, gut abgegrenzt, 81 Tests.
+1. ~~**`xsl:attribute-set`**~~ — umgesetzt (siehe Nachtrag oben).
 2. **`xsl:on-empty` / `xsl:on-non-empty` / `xsl:where-populated`**
    richtig umsetzen (XSLT 3.0 §8.4) — insn/on-empty allein hat 71
    Fehlschläge.

@@ -13,7 +13,9 @@ type LiteralElement struct {
 	Namespace  string
 	Prefix     string
 	Attributes []LiteralAttribute
-	Children   []Instruction
+	// UseAttributeSets holds the expanded names from xsl:use-attribute-sets.
+	UseAttributeSets []string
+	Children         []Instruction
 }
 
 // AVTPart represents one piece of an Attribute Value Template.
@@ -113,7 +115,8 @@ type XSLVariable struct {
 // XSLCopy performs a shallow copy of the current node.
 // Corresponds to <xsl:copy>...</xsl:copy>.
 type XSLCopy struct {
-	Children []Instruction
+	UseAttributeSets []string // applied only when copying an element
+	Children         []Instruction
 }
 
 // XSLAttribute creates an attribute on the current result element.
@@ -123,6 +126,7 @@ type XSLAttribute struct {
 	Namespace AVT
 	Select    string
 	Children  []Instruction
+	Separator *AVT // separator between items of Select; nil means a single space
 }
 
 // XSLCallTemplate calls a named template.
@@ -179,9 +183,10 @@ type XSLPerformSort struct {
 // XSLElement creates an element with a computed name.
 // Corresponds to <xsl:element name="..." namespace="...">.
 type XSLElement struct {
-	Name      AVT
-	Namespace AVT
-	Children  []Instruction
+	Name             AVT
+	Namespace        AVT
+	UseAttributeSets []string
+	Children         []Instruction
 }
 
 // XSLComment creates a comment node in the result tree.
