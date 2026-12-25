@@ -83,12 +83,13 @@ func addTemplateRule(mode *Mode, r allModeRule) {
 type compileContext struct {
 	ss           *Stylesheet
 	seq          int
-	precedence   int             // current import precedence level
-	visited      map[string]bool // modules on the current import/include chain → cycle detection
-	moduleURI    string          // base URI of the current module, "" if unknown
-	expandText   bool            // current expand-text setting (XSLT 3.0 TVT)
-	allModeRules []allModeRule   // templates with mode="#all"
-	attrSetRefs  []attrSetRef    // use-attribute-sets references, checked at the end
+	precedence   int              // current import precedence level
+	visited      map[string]bool  // modules on the current import/include chain → cycle detection
+	moduleURI    string           // base URI of the current module, "" if unknown
+	expandText   bool             // current expand-text setting (XSLT 3.0 TVT)
+	allModeRules []allModeRule    // templates with mode="#all"
+	attrSetRefs  []attrSetRef     // use-attribute-sets references, checked at the end
+	modules      []*goxml.Element // root elements of the modules, for checkCallParams
 }
 
 // Compile parses an XSLT stylesheet (already parsed as a goxml document) and
@@ -119,6 +120,9 @@ func Compile(xsltDoc *goxml.XMLDocument) (*Stylesheet, error) {
 	ss.UndeclaredMode = NewMode("", &TextOnlyCopyRuleSet{})
 	cc.addAllModeRules(ss.UndeclaredMode)
 	if err := cc.finishAttributeSets(); err != nil {
+		return nil, err
+	}
+	if err := cc.checkCallParams(); err != nil {
 		return nil, err
 	}
 	finalizeStylesheet(ss)
@@ -283,6 +287,9 @@ func CompileFile(xsltPath string) (*Stylesheet, error) {
 	if err := cc.finishAttributeSets(); err != nil {
 		return nil, err
 	}
+	if err := cc.checkCallParams(); err != nil {
+		return nil, err
+	}
 	finalizeStylesheet(ss)
 
 	ss.BasePath = filepath.Dir(absPath)
@@ -334,6 +341,8 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 	if root.Name != "stylesheet" && root.Name != "transform" && root.Name != "package" {
 		return fmt.Errorf("XSLT: root element is %s, expected stylesheet or transform", root.Name)
 	}
+
+	cc.modules = append(cc.modules, root)
 
 	// Read expand-text from root element (XSLT 3.0 Text Value Templates).
 	if attrValue(root, "expand-text") == "yes" {
@@ -443,28 +452,13 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return err
 			}
 		case "param":
-			name := attrValue(elt, "name")
-			if name == "" {
-				return fmt.Errorf("XSLT: xsl:param missing name attribute (line %d)", elt.Line)
+			p, err := compileParam(elt, cc.expandText, cc.ss.Namespaces)
+			if err != nil {
+				return err
 			}
-			sel := attrValue(elt, "select")
-			var children []Instruction
-			if sel == "" {
-				var err error
-				children, err = compileChildren(elt, cc.expandText, cc.ss.Namespaces)
-				if err != nil {
-					return err
-				}
+			if err := rejectTunnelParams([]TemplateParam{p}, "the stylesheet"); err != nil {
+				return err
 			}
-			var asType *SequenceType
-			if asStr := attrValue(elt, "as"); asStr != "" {
-				var err error
-				asType, err = parseSequenceType(asStr)
-				if err != nil {
-					return fmt.Errorf("XSLT: xsl:param name='%s' as='%s': %w", name, asStr, err)
-				}
-			}
-			p := TemplateParam{Name: name, Select: sel, Children: children, As: asType}
 			cc.ss.GlobalParams = append(cc.ss.GlobalParams, p)
 			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt)})
 		case "variable":
@@ -1336,28 +1330,11 @@ func compileTemplateBody(elt *goxml.Element, expandText bool, namespaces ...map[
 		case *goxml.Element:
 			childNS := n.Namespaces[n.Prefix]
 			if childNS == xslNS && n.Name == "param" && !pastParams {
-				name := attrValue(n, "name")
-				if name == "" {
-					return nil, fmt.Errorf("XSLT: xsl:param missing name attribute (line %d)", n.Line)
+				p, err := compileParam(n, expandText, ns)
+				if err != nil {
+					return nil, err
 				}
-				sel := attrValue(n, "select")
-				var children []Instruction
-				if sel == "" {
-					var err error
-					children, err = compileChildren(n, expandText, ns)
-					if err != nil {
-						return nil, err
-					}
-				}
-				var asType *SequenceType
-				if asStr := attrValue(n, "as"); asStr != "" {
-					var asErr error
-					asType, asErr = parseSequenceType(asStr)
-					if asErr != nil {
-						return nil, fmt.Errorf("XSLT: xsl:param name='%s' as='%s': %w", name, asStr, asErr)
-					}
-				}
-				params = append(params, TemplateParam{Name: name, Select: sel, Children: children, As: asType})
+				params = append(params, p)
 			} else {
 				pastParams = true
 				if childNS == xslNS {
@@ -1430,6 +1407,29 @@ func compileAttribute(elt *goxml.Element, expandText bool, namespaces map[string
 	return &XSLAttribute{Name: nameAVT, Namespace: nsAVT, Select: sel, Children: children, Separator: sepAVT}, nil
 }
 
+// compileParam compiles an xsl:param element.
+func compileParam(elt *goxml.Element, expandText bool, namespaces map[string]string) (TemplateParam, error) {
+	p := TemplateParam{Name: attrValue(elt, "name"), Select: attrValue(elt, "select")}
+	if p.Name == "" {
+		return p, fmt.Errorf("XSLT: xsl:param missing name attribute (line %d)", elt.Line)
+	}
+	var err error
+	if p.Tunnel, err = tunnelName(elt); err != nil {
+		return p, err
+	}
+	if p.Select == "" {
+		if p.Children, err = compileChildren(elt, expandText, namespaces); err != nil {
+			return p, err
+		}
+	}
+	if as := attrValue(elt, "as"); as != "" {
+		if p.As, err = parseSequenceType(as); err != nil {
+			return p, fmt.Errorf("XSLT: xsl:param name='%s' as='%s': %w", p.Name, as, err)
+		}
+	}
+	return p, nil
+}
+
 // compileWithParams compiles the xsl:with-param children of elt.
 func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[string]string) ([]XSLWithParam, error) {
 	var withParams []XSLWithParam
@@ -1443,6 +1443,9 @@ func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[strin
 			return nil, fmt.Errorf("XSLT: xsl:with-param missing name attribute (line %d)", childElt.Line)
 		}
 		var err error
+		if wp.Tunnel, err = tunnelName(childElt); err != nil {
+			return nil, err
+		}
 		if wp.Select == "" {
 			if wp.Children, err = compileChildren(childElt, expandText, namespaces); err != nil {
 				return nil, err
@@ -1500,28 +1503,11 @@ func compileIterate(elt *goxml.Element, sel string, expandText bool, namespaces 
 		case *goxml.Element:
 			childNS := n.Namespaces[n.Prefix]
 			if childNS == xslNS && n.Name == "param" && !pastParams {
-				name := attrValue(n, "name")
-				if name == "" {
-					return nil, fmt.Errorf("XSLT: xsl:param missing name attribute (line %d)", n.Line)
+				p, err := compileParam(n, expandText, namespaces)
+				if err != nil {
+					return nil, err
 				}
-				psel := attrValue(n, "select")
-				var children []Instruction
-				if psel == "" {
-					var err error
-					children, err = compileChildren(n, expandText, namespaces)
-					if err != nil {
-						return nil, err
-					}
-				}
-				var asType *SequenceType
-				if asStr := attrValue(n, "as"); asStr != "" {
-					var asErr error
-					asType, asErr = parseSequenceType(asStr)
-					if asErr != nil {
-						return nil, fmt.Errorf("XSLT: xsl:param name='%s' as='%s': %w", name, asStr, asErr)
-					}
-				}
-				params = append(params, TemplateParam{Name: name, Select: psel, Children: children, As: asType})
+				params = append(params, p)
 			} else if childNS == xslNS && n.Name == "on-completion" {
 				pastParams = true
 				if sel := attrValue(n, "select"); sel != "" {
@@ -1559,6 +1545,9 @@ func compileIterate(elt *goxml.Element, sel string, expandText bool, namespaces 
 
 	bodyChildren, err := wrapConditionalContent(bodyChildren, elt)
 	if err != nil {
+		return nil, err
+	}
+	if err := rejectTunnelParams(params, "xsl:iterate"); err != nil {
 		return nil, err
 	}
 	return &XSLIterate{Select: sel, Params: params, Children: bodyChildren, OnCompletion: onCompletion}, nil
@@ -1617,6 +1606,10 @@ func (cc *compileContext) compileFunction(elt *goxml.Element) error {
 		return err
 	}
 	body.BaseURI = staticBaseURI(cc.moduleURI, elt)
+
+	if err := rejectTunnelParams(body.Params, "function "+name); err != nil {
+		return err
+	}
 
 	cc.ss.Functions[ns+" "+localName] = &FunctionDef{
 		Namespace: ns,
@@ -2242,8 +2235,13 @@ func attrValue(elt *goxml.Element, name string) string {
 // section 3.8); any other value is a static error (XTSE0020). instr is the
 // instruction name used in the error message, e.g. "xsl:element".
 func booleanAttr(elt *goxml.Element, instr, name string, def bool) (bool, error) {
-	v := attrValue(elt, name)
-	if v == "" {
+	v, present := "", false
+	for _, attr := range elt.Attributes() {
+		if attr.Name == name && attr.Namespace == "" {
+			v, present = attr.Value, true
+		}
+	}
+	if !present {
 		return def, nil
 	}
 	switch strings.TrimSpace(v) {

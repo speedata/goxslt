@@ -272,6 +272,8 @@ type TransformContext struct {
 	recursionDepth     int                               // current template recursion depth
 	buildingKeyIndex   map[string]bool                   // guards against recursive key index building
 	CurrentRule        *Rule                             // currently executing template rule (for xsl:next-match)
+	tunnelParams       map[string]goxpath.Sequence       // tunnel parameters passed to the current template (tunnel.go)
+	builtInParams      map[string]goxpath.Sequence       // parameters that the running built-in rule passes on
 	globalVars         map[string]goxpath.Sequence       // values of global variables and params (for attribute sets)
 	itemSink           *itemSink                         // non-nil while a temporary fragment collects items
 	contentDocs        map[*goxml.XMLDocument]bool       // result documents: their content is node content (§5.7.1)
@@ -607,6 +609,8 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 					return nil, fmt.Errorf("XTDE0560: function recursion depth exceeds %d", maxRecursionDepth)
 				}
 				defer func() { tc.recursionDepth-- }()
+				// Functions do not see the tunnel parameters of their caller.
+				defer tc.enterTemplate(nil)()
 				// Isolate variable scope.
 				origCtx := tc.XPath.Ctx
 				newCtx := goxpath.CopyContext(origCtx)
@@ -755,10 +759,8 @@ func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.X
 		tc.CurrentNode = node
 
 		if rule == nil {
-			if mode.BuiltInRules != nil {
-				if err := mode.BuiltInRules.Process(node, tc); err != nil {
-					return err
-				}
+			if err := tc.processBuiltIn(mode, node, paramValues); err != nil {
+				return err
 			}
 		} else {
 			// Create isolated variable scope and set parameters.
@@ -960,10 +962,11 @@ func (instr *XSLApplyTemplates) Execute(ctx *TransformContext) error {
 	}
 
 	// Evaluate with-param values in the caller's context.
-	paramValues, err := ctx.evalWithParams(instr.WithParams)
+	paramValues, tunnel, err := ctx.evalWithParams(instr.WithParams)
 	if err != nil {
 		return err
 	}
+	defer ctx.enterTemplate(tunnel)()
 
 	prevMode := ctx.CurrentMode
 	ctx.CurrentMode = mode
@@ -981,18 +984,15 @@ func (instr *XSLNextMatch) Execute(ctx *TransformContext) error {
 	if err != nil {
 		return err
 	}
-	if nextRule == nil {
-		// No next matching rule — apply built-in rules.
-		if ctx.CurrentMode.BuiltInRules != nil {
-			return ctx.CurrentMode.BuiltInRules.Process(node, ctx)
-		}
-		return nil
-	}
-
 	// Evaluate with-param values in the caller's context.
-	paramValues, err := ctx.evalWithParams(instr.WithParams)
+	paramValues, tunnel, err := ctx.evalWithParams(instr.WithParams)
 	if err != nil {
 		return err
+	}
+	defer ctx.enterTemplate(tunnel)()
+	if nextRule == nil {
+		// No next matching rule — apply built-in rules.
+		return ctx.processBuiltIn(ctx.CurrentMode, node, paramValues)
 	}
 
 	// Create isolated variable scope.
@@ -1032,16 +1032,14 @@ func (instr *XSLApplyImports) Execute(ctx *TransformContext) error {
 	if err != nil {
 		return err
 	}
-	if nextRule == nil {
-		if ctx.CurrentMode.BuiltInRules != nil {
-			return ctx.CurrentMode.BuiltInRules.Process(node, ctx)
-		}
-		return nil
-	}
-
-	paramValues, err := ctx.evalWithParams(instr.WithParams)
+	// Evaluate with-param values in the caller's context.
+	paramValues, tunnel, err := ctx.evalWithParams(instr.WithParams)
 	if err != nil {
 		return err
+	}
+	defer ctx.enterTemplate(tunnel)()
+	if nextRule == nil {
+		return ctx.processBuiltIn(ctx.CurrentMode, node, paramValues)
 	}
 
 	origCtx := ctx.XPath.Ctx
@@ -1232,7 +1230,7 @@ func (instr *XSLIterate) Execute(ctx *TransformContext) error {
 
 func (instr *XSLNextIteration) Execute(ctx *TransformContext) error {
 	// Evaluate all with-param values in the current context.
-	paramMap, err := ctx.evalWithParams(instr.WithParams)
+	paramMap, _, err := ctx.evalWithParams(instr.WithParams)
 	if err != nil {
 		return fmt.Errorf("xsl:next-iteration %w", err)
 	}
@@ -2349,10 +2347,11 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 	}
 
 	// Evaluate with-param values in the caller's context.
-	paramValues, err := ctx.evalWithParams(instr.WithParams)
+	paramValues, tunnel, err := ctx.evalWithParams(instr.WithParams)
 	if err != nil {
 		return err
 	}
+	defer ctx.enterTemplate(tunnel)()
 
 	// Create isolated variable scope.
 	origCtx := ctx.XPath.Ctx
@@ -2534,27 +2533,14 @@ func (ctx *TransformContext) evalBinding(sel string, children []Instruction, as 
 	return val, nil
 }
 
-// evalWithParams evaluates xsl:with-param elements in the caller's context.
-func (ctx *TransformContext) evalWithParams(withParams []XSLWithParam) (map[string]goxpath.Sequence, error) {
-	if len(withParams) == 0 {
-		return nil, nil
-	}
-	values := make(map[string]goxpath.Sequence, len(withParams))
-	for _, wp := range withParams {
-		val, err := ctx.evalBinding(wp.Select, wp.Children, wp.As)
-		if err != nil {
-			return nil, fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
-		}
-		values[wp.Name] = val
-	}
-	return values, nil
-}
-
 // bindParams sets the declared parameters in the current scope: to the
 // supplied value, converted to the declared type, or else to the default.
 func (ctx *TransformContext) bindParams(params []TemplateParam, values map[string]goxpath.Sequence) error {
 	for _, p := range params {
 		val, ok := values[p.Name]
+		if p.Tunnel != "" {
+			val, ok = ctx.tunnelParams[p.Tunnel]
+		}
 		var err error
 		if !ok {
 			val, err = ctx.evalBinding(p.Select, p.Children, p.As)
@@ -2768,9 +2754,9 @@ type TextOnlyCopyRuleSet struct{}
 func (b *TextOnlyCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) error {
 	switch n := node.(type) {
 	case *goxml.XMLDocument:
-		return ctx.ApplyTemplates(ctx.CurrentMode, n.Children())
+		return ctx.ApplyTemplatesWithParams(ctx.CurrentMode, n.Children(), ctx.builtInParams)
 	case *goxml.Element:
-		return ctx.ApplyTemplates(ctx.CurrentMode, n.Children())
+		return ctx.ApplyTemplatesWithParams(ctx.CurrentMode, n.Children(), ctx.builtInParams)
 	case goxml.CharData:
 		ctx.output().Append(goxml.CharData{Contents: n.Contents})
 	case *goxml.Attribute:
@@ -2791,7 +2777,7 @@ func (b *ShallowCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) 
 	switch n := node.(type) {
 	case *goxml.XMLDocument:
 		return ctx.constructDocument(func() error {
-			return ctx.ApplyTemplates(ctx.CurrentMode, n.Children())
+			return ctx.ApplyTemplatesWithParams(ctx.CurrentMode, n.Children(), ctx.builtInParams)
 		})
 	case *goxml.Element:
 		elt := goxml.NewElement()
@@ -2808,7 +2794,7 @@ func (b *ShallowCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) 
 			nodes = append(nodes, a)
 		}
 		nodes = append(nodes, children...)
-		err := ctx.ApplyTemplates(ctx.CurrentMode, nodes)
+		err := ctx.ApplyTemplatesWithParams(ctx.CurrentMode, nodes, ctx.builtInParams)
 		ctx.popOutput()
 		return err
 	case goxml.CharData:

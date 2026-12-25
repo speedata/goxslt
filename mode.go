@@ -121,6 +121,7 @@ type TemplateParam struct {
 	Select   string
 	Children []Instruction
 	As       *SequenceType // optional type declaration (as attribute)
+	Tunnel   string        // expanded name of a tunnel parameter, otherwise ""
 }
 
 // TemplateBody represents the body of an xsl:template.

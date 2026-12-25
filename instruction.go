@@ -142,6 +142,7 @@ type XSLWithParam struct {
 	Select   string
 	Children []Instruction
 	As       *SequenceType // optional type declaration (as attribute)
+	Tunnel   string        // expanded name of a tunnel parameter, otherwise ""
 }
 
 // XSLNextMatch finds the next matching template rule (lower priority/precedence)
