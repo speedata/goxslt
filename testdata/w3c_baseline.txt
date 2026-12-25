@@ -2,6 +2,7 @@ attr/as/as-0101
 attr/as/as-0103
 attr/as/as-0104
 attr/as/as-0106a
+attr/as/as-0106b
 attr/as/as-0107
 attr/as/as-0108
 attr/as/as-0109
@@ -94,6 +95,7 @@ attr/avt/avt-1801
 attr/avt/avt-1901
 attr/avt/avt-2001
 attr/avt/avt-2101
+attr/avt/avt-2102
 attr/avt/avt-2103
 attr/avt/avt-2201
 attr/avt/avt-3201
@@ -1324,6 +1326,7 @@ expr/higher-order-functions/higher-order-functions-068
 expr/higher-order-functions/higher-order-functions-070
 expr/higher-order-functions/higher-order-functions-073
 expr/higher-order-functions/higher-order-functions-074
+expr/higher-order-functions/higher-order-functions-075
 expr/math/math-0101
 expr/math/math-0102
 expr/math/math-0103
@@ -2322,6 +2325,8 @@ insn/copy/copy-1212
 insn/copy/copy-1214
 insn/copy/copy-1216
 insn/copy/copy-1501
+insn/copy/copy-1601
+insn/copy/copy-1602
 insn/copy/copy-1701
 insn/copy/copy-1801
 insn/copy/copy-2001
@@ -2342,6 +2347,9 @@ insn/copy/copy-3002
 insn/copy/copy-3102
 insn/copy/copy-3302
 insn/copy/copy-3401
+insn/copy/copy-3601
+insn/copy/copy-3602
+insn/copy/copy-3603
 insn/copy/copy-3701
 insn/copy/copy-3702
 insn/copy/copy-3801
@@ -2975,6 +2983,7 @@ misc/bug/bug-1301
 misc/bug/bug-1401
 misc/bug/bug-1402
 misc/bug/bug-1403
+misc/bug/bug-1701
 misc/bug/bug-1901
 misc/bug/bug-2001
 misc/bug/bug-2101
@@ -3250,9 +3259,19 @@ misc/error/error-XPDY0050c
 misc/error/error-XPDY0050d
 misc/error/error-XPST0003a
 misc/error/error-XPST0003b
+misc/error/error-XPST0003c
+misc/error/error-XPST0003d
+misc/error/error-XPST0003f
+misc/error/error-XPST0003g
 misc/error/error-XPST0003h
+misc/error/error-XPST0003i
+misc/error/error-XPST0003j
+misc/error/error-XPST0003k
+misc/error/error-XPST0003l
 misc/error/error-XPST0003m
+misc/error/error-XPST0003n
 misc/error/error-XPST0003p
+misc/error/error-XPST0003q
 misc/error/error-XPST0003r
 misc/error/error-XPST0017a
 misc/error/error-XPST0017b
@@ -5104,6 +5123,7 @@ type/string/string-133
 type/string/string-134
 type/type/type-0116
 type/type/type-0117
+type/type/type-0118
 type/type/type-0119
 type/type/type-0120
 type/type/type-0121
@@ -5114,6 +5134,7 @@ type/type/type-0128
 type/type/type-0129
 type/type/type-0130
 type/type/type-0131
+type/type/type-0135
 type/type/type-0136
 type/type/type-0138
 type/type/type-0141
