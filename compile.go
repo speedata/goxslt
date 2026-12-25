@@ -71,7 +71,7 @@ type compileContext struct {
 	ss           *Stylesheet
 	seq          int
 	precedence   int             // current import precedence level
-	visited      map[string]bool // absolute paths → cycle detection
+	visited      map[string]bool // modules on the current import/include chain → cycle detection
 	basePath     string          // directory for resolving relative hrefs
 	expandText   bool            // current expand-text setting (XSLT 3.0 TVT)
 	allModeRules []allModeRule   // templates with mode="#all"
@@ -541,6 +541,7 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 		return fmt.Errorf("XSLT: circular import/include detected: %s", absPath)
 	}
 	cc.visited[absPath] = true
+	defer delete(cc.visited, absPath)
 
 	doc, err := parseXMLFile(absPath)
 	if err != nil {
@@ -580,6 +581,7 @@ func (cc *compileContext) processInclude(elt *goxml.Element) error {
 		return fmt.Errorf("XSLT: circular import/include detected: %s", absPath)
 	}
 	cc.visited[absPath] = true
+	defer delete(cc.visited, absPath)
 
 	doc, err := parseXMLFile(absPath)
 	if err != nil {
