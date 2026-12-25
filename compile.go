@@ -1685,6 +1685,7 @@ func parseAVT(s string) (AVT, error) {
 				inString := false
 				stringChar := byte(0)
 				inComment := 0 // nesting depth of XPath comments (: :)
+				empty := true  // only whitespace and comments so far
 				j := i + 1
 				for j < len(s) {
 					ch := s[j]
@@ -1701,17 +1702,20 @@ func parseAVT(s string) (AVT, error) {
 							j++
 						}
 					} else {
+						if ch == '(' && j+1 < len(s) && s[j+1] == ':' {
+							inComment++
+							j += 2
+							continue
+						}
+						if ch != '}' && !strings.ContainsRune(" \t\r\n", rune(ch)) {
+							empty = false
+						}
 						switch ch {
 						case '\'', '"':
 							inString = true
 							stringChar = ch
 						case '(':
-							if j+1 < len(s) && s[j+1] == ':' {
-								inComment++
-								j++
-							} else {
-								depth++
-							}
+							depth++
 						case ')':
 							if depth > 0 {
 								depth--
@@ -1730,10 +1734,11 @@ func parseAVT(s string) (AVT, error) {
 				return AVT{}, fmt.Errorf("unterminated '{' in AVT: %s", s)
 			found:
 				expr := strings.TrimSpace(s[i+1 : j])
-				if expr != "" {
+				// The expression may be omitted (XSLT 3.0, 5.6.1), XPath does
+				// not allow empty expressions.
+				if !empty {
 					parts = append(parts, AVTPart{Expr: expr})
 				}
-				// Empty expression {} produces empty string (XSLT 3.0 bug 29226).
 				i = j + 1
 			}
 		case '}':
