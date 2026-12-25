@@ -520,6 +520,7 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 
 	got := SerializeWithOutput(resultDoc.Document, resultDoc.Output)
 
+	w3cMarkWhitespaceInsensitive(tc.Name, &tc.Result)
 	ok, reason := surveyAssertResult(tc.Result, got, baseDir)
 	if ok {
 		return surveyResult{Status: "PASS"}
@@ -614,9 +615,7 @@ func surveyCheckAssertXML(ax w3cAssertXML, got string, baseDir string) (bool, st
 	if err != nil {
 		return false, "resolve expected: " + err.Error()
 	}
-	gotBody := w3cNormalizeXML(w3cStripXMLDecl(got))
-	expectedBody := w3cNormalizeXML(w3cStripXMLDecl(expected))
-	if gotBody == expectedBody {
+	if w3cXMLEqual(got, expected, ax.ignoreWhitespace) {
 		return true, ""
 	}
 	return false, "xml mismatch"
@@ -650,7 +649,7 @@ func surveyCheckAnyOf(ao w3cAnyOf, got string, baseDir string) (bool, string) {
 		if err != nil {
 			continue
 		}
-		if w3cNormalizeXML(w3cStripXMLDecl(got)) == w3cNormalizeXML(w3cStripXMLDecl(expected)) {
+		if w3cXMLEqual(got, expected, ax.ignoreWhitespace) {
 			return true, ""
 		}
 	}

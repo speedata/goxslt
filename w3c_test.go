@@ -3,6 +3,7 @@ package goxslt
 import (
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -895,6 +896,48 @@ type w3cAssert struct {
 type w3cAssertXML struct {
 	Content string `xml:",chardata"`
 	File    string `xml:"file,attr"`
+
+	ignoreWhitespace bool // set by w3cMarkWhitespaceInsensitive
+}
+
+// w3cWhitespaceInsensitive lists the test cases whose assert-xml contains
+// whitespace-only text nodes that a correct result does not have. The Saxon
+// test driver passes exactly these "after ignoring whitespace text"
+// (testdata/w3c/report/results_XSLT3.0_9.7.0.1.xml). For all other cases the
+// comparison stays strict, so that whitespace bugs are not hidden.
+var w3cWhitespaceInsensitive = map[string]bool{
+	"attribute-set-1508": true, "attribute-set-1509": true,
+	"function-1701": true, "type-functions-0401": true,
+	"on-non-empty-004": true, "on-non-empty-005": true,
+	"embedded-stylesheet-013": true,
+	"sf-snapshot-0201": true, "sf-snapshot-0202": true, "sf-snapshot-0203": true,
+	"sf-snapshot-0204": true, "sf-snapshot-0205": true, "sf-snapshot-0206": true,
+	"sf-snapshot-0207": true, "sf-snapshot-0208": true, "sf-snapshot-0209": true,
+	"si-iterate-098": true, "namespace-2606": true, "node-1601": true,
+	"type-0114": true,
+}
+
+// w3cMarkWhitespaceInsensitive marks the assert-xml elements of r if the test
+// case is listed in w3cWhitespaceInsensitive.
+func w3cMarkWhitespaceInsensitive(name string, r *w3cResult) {
+	if !w3cWhitespaceInsensitive[name] {
+		return
+	}
+	mark := func(axs []w3cAssertXML) {
+		for i := range axs {
+			axs[i].ignoreWhitespace = true
+		}
+	}
+	mark(r.AssertXML)
+	if r.AnyOf != nil {
+		mark(r.AnyOf.AssertXML)
+	}
+	if r.AllOf != nil {
+		mark(r.AllOf.AssertXML)
+		for _, ao := range r.AllOf.AnyOf {
+			mark(ao.AssertXML)
+		}
+	}
 }
 
 type w3cError struct {
@@ -1072,6 +1115,7 @@ func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironm
 	got := SerializeWithOutput(result.Document, result.Output)
 
 	// Check assertion.
+	w3cMarkWhitespaceInsensitive(tc.Name, &tc.Result)
 	w3cAssertResult(t, tc.Result, got, baseDir)
 }
 
@@ -1183,7 +1227,7 @@ func w3cCheckAnyOf(t *testing.T, ao w3cAnyOf, got string, baseDir string) {
 		if err != nil {
 			continue
 		}
-		if w3cNormalizeXML(w3cStripXMLDecl(got)) == w3cNormalizeXML(w3cStripXMLDecl(expected)) {
+		if w3cXMLEqual(got, expected, ax.ignoreWhitespace) {
 			return
 		}
 	}
@@ -1322,10 +1366,9 @@ func w3cCheckAssertXML(t *testing.T, ax w3cAssertXML, got string, baseDir string
 	}
 
 	// Compare after stripping the XML declaration and normalizing the body.
-	gotBody := w3cNormalizeXML(w3cStripXMLDecl(got))
-	expectedBody := w3cNormalizeXML(w3cStripXMLDecl(expected))
-
-	if gotBody != expectedBody {
+	if !w3cXMLEqual(got, expected, ax.ignoreWhitespace) {
+		gotBody := w3cNormalizeXML(w3cStripXMLDecl(got))
+		expectedBody := w3cNormalizeXML(w3cStripXMLDecl(expected))
 		t.Errorf("XML mismatch\ngot:      %s\nexpected: %s", gotBody, expectedBody)
 	}
 }
@@ -1389,6 +1432,72 @@ func w3cNormalizeXML(s string) string {
 	}
 	w3cSortAttributes(doc)
 	return doc.ToXML()
+}
+
+// w3cXMLEqual compares two serialized results like assert-xml does. With
+// ignoreWhitespace it compares them again without whitespace-only text nodes
+// when the trees differ, see w3cWhitespaceInsensitive.
+func w3cXMLEqual(got, expected string, ignoreWhitespace bool) bool {
+	got, expected = w3cStripXMLDecl(got), w3cStripXMLDecl(expected)
+	if w3cNormalizeXML(got) == w3cNormalizeXML(expected) {
+		return true
+	}
+	if !ignoreWhitespace {
+		return false
+	}
+	g, ok := w3cNormalizeXMLNoWhitespace(got)
+	if !ok {
+		return false
+	}
+	e, ok := w3cNormalizeXMLNoWhitespace(expected)
+	return ok && g == e
+}
+
+// w3cNormalizeXMLNoWhitespace is w3cNormalizeXML without whitespace-only text
+// nodes. ok is false if s is not a well-formed document.
+func w3cNormalizeXMLNoWhitespace(s string) (string, bool) {
+	doc, err := goxml.Parse(strings.NewReader(strings.TrimSpace(s)))
+	if err != nil {
+		return "", false
+	}
+	stripped := &goxml.XMLDocument{}
+	for _, c := range doc.Children() {
+		if n := w3cWithoutWhitespaceText(c); n != nil {
+			stripped.Append(n)
+		}
+	}
+	w3cSortAttributes(stripped)
+	return stripped.ToXML(), true
+}
+
+// w3cWithoutWhitespaceText returns a copy of n without whitespace-only text
+// nodes, or nil if n itself is one.
+func w3cWithoutWhitespaceText(n goxml.XMLNode) goxml.XMLNode {
+	switch t := n.(type) {
+	case goxml.CharData:
+		if strings.Trim(t.Contents, " \t\r\n") == "" {
+			return nil
+		}
+		return goxml.CharData{Contents: t.Contents}
+	case *goxml.Element:
+		elt := goxml.NewElement()
+		elt.Name, elt.Prefix = t.Name, t.Prefix
+		maps.Copy(elt.Namespaces, t.Namespaces)
+		for _, a := range t.Attributes() {
+			local := a.Name
+			if a.Prefix != "" {
+				local = a.Prefix + ":" + a.Name
+			}
+			elt.SetAttribute(xml.Attr{Name: xml.Name{Space: a.Namespace, Local: local}, Value: a.Value})
+		}
+		for _, c := range t.Children() {
+			if cc := w3cWithoutWhitespaceText(c); cc != nil {
+				elt.Append(cc)
+			}
+		}
+		return elt
+	}
+	return n
 }
 
 // w3cSortAttributes orders the attributes of every element in the tree by
