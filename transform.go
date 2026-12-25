@@ -2814,6 +2814,15 @@ func (tc *TransformContext) buildKeyIndexFrom(keyName string, root goxml.XMLNode
 	tc.buildingKeyIndex[keyName] = true
 	defer func() { delete(tc.buildingKeyIndex, keyName) }()
 
+	// The index may be built in the middle of an XPath evaluation, so the
+	// focus and current() must be intact afterwards.
+	xpCtx := tc.XPath.Ctx
+	saveSeq, saveItem := xpCtx.GetContextSequence(), xpCtx.CurrentItem()
+	defer func() {
+		xpCtx.SetContextSequence(saveSeq)
+		xpCtx.SetCurrentItem(saveItem)
+	}()
+
 	idx := &keyIndex{entries: make(map[string][]goxml.XMLNode)}
 	// Track which (key-value, node-id) pairs have been added to avoid duplicates
 	// when multiple xsl:key definitions with the same name match the same node.
