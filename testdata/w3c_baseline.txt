@@ -13,14 +13,18 @@ attr/as/as-0119
 attr/as/as-0120
 attr/as/as-0121
 attr/as/as-0124
+attr/as/as-0125
 attr/as/as-0126
+attr/as/as-0127
 attr/as/as-0128
+attr/as/as-0129
 attr/as/as-0130
 attr/as/as-0131
 attr/as/as-0132
 attr/as/as-0133
 attr/as/as-0134
 attr/as/as-0135
+attr/as/as-0136
 attr/as/as-0137
 attr/as/as-0138
 attr/as/as-0139
@@ -33,11 +37,14 @@ attr/as/as-0303
 attr/as/as-0501a
 attr/as/as-0701
 attr/as/as-0702
+attr/as/as-0703
 attr/as/as-0801a
 attr/as/as-0802a
 attr/as/as-1202
+attr/as/as-1203
 attr/as/as-1204
 attr/as/as-1205
+attr/as/as-1206
 attr/as/as-1207
 attr/as/as-1208
 attr/as/as-1209
@@ -52,6 +59,7 @@ attr/as/as-1218
 attr/as/as-1219
 attr/as/as-1220
 attr/as/as-1221
+attr/as/as-1302
 attr/as/as-1401
 attr/as/as-1403
 attr/as/as-1404
@@ -94,6 +102,10 @@ attr/disable-output-escaping/doe-0402
 attr/expand-text/cvt-001
 attr/expand-text/cvt-002
 attr/expand-text/cvt-003
+attr/expand-text/cvt-004
+attr/expand-text/cvt-005
+attr/expand-text/cvt-006
+attr/expand-text/cvt-007
 attr/expand-text/cvt-011
 attr/expand-text/cvt-012
 attr/expand-text/cvt-013
@@ -356,6 +368,8 @@ attr/select/select-1801
 attr/select/select-1802
 attr/select/select-1804
 attr/select/select-1901
+attr/select/select-2001
+attr/select/select-2002
 attr/select/select-2003
 attr/select/select-2004
 attr/select/select-2005
@@ -372,6 +386,8 @@ attr/select/select-2015
 attr/select/select-2016
 attr/select/select-2017
 attr/select/select-2018
+attr/select/select-2019
+attr/select/select-2020
 attr/select/select-2021
 attr/select/select-2022
 attr/select/select-2023
@@ -1504,6 +1520,7 @@ fn/accessor/accessor-032
 fn/accessor/accessor-050
 fn/accessor/accessor-051
 fn/accessor/accessor-052
+fn/available-system-properties/available-system-properties-101
 fn/base-uri/base-uri-001
 fn/base-uri/base-uri-002
 fn/base-uri/base-uri-003
@@ -1818,11 +1835,15 @@ fn/key/key-067
 fn/key/key-068
 fn/key/key-071
 fn/key/key-072
+fn/key/key-073
+fn/key/key-074
+fn/key/key-075
 fn/key/key-076
 fn/key/key-077
 fn/key/key-078
 fn/key/key-079
 fn/key/key-080
+fn/key/key-082
 fn/key/key-083
 fn/key/key-084
 fn/key/key-085a
@@ -1831,8 +1852,12 @@ fn/key/key-086
 fn/key/key-089
 fn/key/key-091
 fn/key/key-092
+fn/key/key-093
 fn/key/key-094
 fn/key/key-095
+fn/key/key-096
+fn/key/key-097
+fn/key/key-098
 fn/key/key-099
 fn/load-xquery-module/load-xquery-module-001
 fn/load-xquery-module/load-xquery-module-002
@@ -1978,6 +2003,7 @@ fn/position/position-3701
 fn/position/position-4104
 fn/position/position-4301
 fn/position/position-4401
+fn/position/position-4501
 fn/position/position-4601
 fn/position/position-4602
 fn/position/position-4701
@@ -2010,6 +2036,7 @@ fn/position/position-7401
 fn/position/position-7501
 fn/position/position-7601
 fn/position/position-7701
+fn/position/position-8202
 fn/position/position-8301
 fn/resolve-uri/resolve-uri-001
 fn/resolve-uri/resolve-uri-002
@@ -2321,9 +2348,11 @@ insn/element/element-0106
 insn/element/element-0107
 insn/element/element-0108
 insn/element/element-0201
+insn/element/element-0301
 insn/element/element-0302
 insn/element/element-0303
 insn/element/element-0304
+insn/element/element-0309
 insn/for-each-group/for-each-group-002
 insn/for-each-group/for-each-group-012
 insn/for-each-group/for-each-group-013
@@ -2378,6 +2407,7 @@ insn/iterate/iterate-035
 insn/iterate/iterate-038
 insn/iterate/iterate-040
 insn/iterate/iterate-041
+insn/iterate/iterate-042
 insn/iterate/iterate-043
 insn/iterate/iterate-902
 insn/lre/lre-001
@@ -2515,6 +2545,7 @@ insn/next-match/next-match-028
 insn/next-match/next-match-031
 insn/next-match/next-match-032
 insn/next-match/next-match-033
+insn/next-match/next-match-035
 insn/next-match/next-match-038
 insn/number/number-0101
 insn/number/number-0109
@@ -2886,10 +2917,12 @@ insn/xsl-document/xsl-document-0202
 insn/xsl-document/xsl-document-0203
 insn/xsl-document/xsl-document-0302
 insn/xsl-document/xsl-document-0401
+insn/xsl-document/xsl-document-0402
 insn/xsl-document/xsl-document-0403
 insn/xsl-document/xsl-document-0404
 insn/xsl-document/xsl-document-0501
 insn/xsl-document/xsl-document-0601
+insn/xsl-document/xsl-document-0602
 insn/xsl-document/xsl-document-0603
 insn/xsl-document/xsl-document-0604
 insn/xsl-document/xsl-document-0605
@@ -2944,6 +2977,7 @@ misc/built-in-templates/built-in-templates-0101
 misc/built-in-templates/built-in-templates-0102
 misc/built-in-templates/built-in-templates-0201
 misc/built-in-templates/built-in-templates-0202
+misc/built-in-templates/built-in-templates-0301
 misc/catalog/catalog-008
 misc/catalog/catalog-010
 misc/collations/collations-0110
@@ -3084,6 +3118,7 @@ misc/error/error-1160a
 misc/error/error-1162a
 misc/error/error-1162b
 misc/error/error-1205a
+misc/error/error-1205b
 misc/error/error-1222a
 misc/error/error-1260a
 misc/error/error-1260b
@@ -3136,6 +3171,7 @@ misc/error/error-3195a
 misc/error/error-3200a
 misc/error/error-3210a
 misc/error/error-3240a
+misc/error/error-3245a
 misc/error/error-3340a
 misc/error/error-3340b
 misc/error/error-3340c
@@ -5012,8 +5048,10 @@ type/string/string-133
 type/string/string-134
 type/type/type-0116
 type/type/type-0117
+type/type/type-0119
 type/type/type-0120
 type/type/type-0121
+type/type/type-0124
 type/type/type-0126
 type/type/type-0127
 type/type/type-0128
@@ -5041,3 +5079,4 @@ type/type/type-0163
 type/type/type-0164
 type/type/type-0167
 type/type/type-0202
+type/type/type-0203
