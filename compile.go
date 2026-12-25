@@ -766,8 +766,8 @@ func compileChildren(parent *goxml.Element, expandText bool, namespaces ...map[s
 					instructions = append(instructions, instr)
 				}
 			} else {
-				// Literal result element.
-				instr, err := compileLiteralElement(n, expandText, ns)
+				// Literal result element or extension element.
+				instr, err := compileResultElement(n, expandText, ns)
 				if err != nil {
 					return nil, err
 				}
@@ -1152,13 +1152,9 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		return &XSLOnNonEmpty{Children: children}, nil
 
 	case "fallback":
-		// xsl:fallback provides fallback for unsupported instructions.
-		// Since we're executing in a non-streaming context, just compile children.
-		children, err := compileChildren(elt, expandText, namespaces)
-		if err != nil {
-			return nil, err
-		}
-		return &XSLSequenceConstructor{Children: children}, nil
+		// xsl:fallback in a supported instruction is ignored. The fallback of
+		// an unknown instruction is compiled in the default case below.
+		return nil, nil
 
 	case "namespace":
 		return compileNamespace(elt, expandText, namespaces)
@@ -1395,7 +1391,7 @@ func compileTemplateBody(elt *goxml.Element, expandText bool, namespaces ...map[
 						instructions = append(instructions, instr)
 					}
 				} else {
-					instr, err := compileLiteralElement(n, expandText, ns)
+					instr, err := compileResultElement(n, expandText, ns)
 					if err != nil {
 						return nil, err
 					}
@@ -1562,7 +1558,7 @@ func compileIterate(elt *goxml.Element, sel string, expandText bool, namespaces 
 						bodyChildren = append(bodyChildren, instr)
 					}
 				} else {
-					instr, err := compileLiteralElement(n, expandText, namespaces)
+					instr, err := compileResultElement(n, expandText, namespaces)
 					if err != nil {
 						return nil, err
 					}
