@@ -384,7 +384,8 @@ func TestW3CSurveyOneSet(t *testing.T) {
 		Passed:    []string{},
 	}
 	// With W3C_SURVEY_DETAIL=1, additionally print one DETAIL:STATUS:name
-	// line per test case to see which individual tests pass or fail.
+	// line per test case to see which individual tests pass or fail. A
+	// failing case appends ":message" with its error on a single line.
 	detail := os.Getenv("W3C_SURVEY_DETAIL") != ""
 
 	for _, tc := range ts.TestCases {
@@ -399,7 +400,15 @@ func TestW3CSurveyOneSet(t *testing.T) {
 		}
 		res := runSurveyTestCaseWithTimeout(tc, envMap, testSetDir, 5*time.Second)
 		if detail {
-			fmt.Printf("DETAIL:%s:%s\n", res.Status, tc.Name)
+			if res.Error == "" {
+				fmt.Printf("DETAIL:%s:%s\n", res.Status, tc.Name)
+			} else {
+				msg := strings.Join(strings.Fields(res.Error), " ")
+				if len(msg) > 300 {
+					msg = msg[:300]
+				}
+				fmt.Printf("DETAIL:%s:%s:%s\n", res.Status, tc.Name, msg)
+			}
 		}
 		switch res.Status {
 		case "PASS":
