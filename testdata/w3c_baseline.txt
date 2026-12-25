@@ -2,11 +2,14 @@ attr/as/as-0101
 attr/as/as-0103
 attr/as/as-0104
 attr/as/as-0106a
+attr/as/as-0107
+attr/as/as-0108
 attr/as/as-0109
 attr/as/as-0110a
 attr/as/as-0110b
 attr/as/as-0111a
 attr/as/as-0112a
+attr/as/as-0114
 attr/as/as-0117
 attr/as/as-0118
 attr/as/as-0119
@@ -704,6 +707,7 @@ decl/context-item/context-item-015
 decl/context-item/context-item-911
 decl/function/function-0001
 decl/function/function-0002
+decl/function/function-0003
 decl/function/function-0101
 decl/function/function-0102
 decl/function/function-0103
@@ -931,6 +935,7 @@ decl/variable/variable-1004
 decl/variable/variable-1005
 decl/variable/variable-1006
 decl/variable/variable-1007
+decl/variable/variable-1008
 decl/variable/variable-1009
 decl/variable/variable-1010
 decl/variable/variable-1011
@@ -1044,6 +1049,7 @@ expr/axes/axes-062
 expr/axes/axes-063
 expr/axes/axes-064
 expr/axes/axes-065
+expr/axes/axes-066
 expr/axes/axes-068
 expr/axes/axes-069
 expr/axes/axes-076
@@ -1280,6 +1286,8 @@ expr/higher-order-functions/higher-order-functions-003
 expr/higher-order-functions/higher-order-functions-004
 expr/higher-order-functions/higher-order-functions-005
 expr/higher-order-functions/higher-order-functions-006
+expr/higher-order-functions/higher-order-functions-012
+expr/higher-order-functions/higher-order-functions-013
 expr/higher-order-functions/higher-order-functions-014
 expr/higher-order-functions/higher-order-functions-015
 expr/higher-order-functions/higher-order-functions-016
@@ -1290,9 +1298,16 @@ expr/higher-order-functions/higher-order-functions-020
 expr/higher-order-functions/higher-order-functions-021
 expr/higher-order-functions/higher-order-functions-022
 expr/higher-order-functions/higher-order-functions-023
+expr/higher-order-functions/higher-order-functions-026
+expr/higher-order-functions/higher-order-functions-027
+expr/higher-order-functions/higher-order-functions-028
+expr/higher-order-functions/higher-order-functions-029
 expr/higher-order-functions/higher-order-functions-030
 expr/higher-order-functions/higher-order-functions-031
+expr/higher-order-functions/higher-order-functions-041
+expr/higher-order-functions/higher-order-functions-042
 expr/higher-order-functions/higher-order-functions-043
+expr/higher-order-functions/higher-order-functions-044
 expr/higher-order-functions/higher-order-functions-048
 expr/higher-order-functions/higher-order-functions-049
 expr/higher-order-functions/higher-order-functions-050
@@ -1330,6 +1345,7 @@ expr/math/math-1003
 expr/math/math-1004
 expr/math/math-1005
 expr/math/math-1101
+expr/math/math-1201
 expr/math/math-1301
 expr/math/math-1401
 expr/math/math-1501
@@ -1646,6 +1662,8 @@ fn/document/document-0301
 fn/document/document-0303
 fn/document/document-0304
 fn/document/document-0305
+fn/document/document-0306
+fn/document/document-0307
 fn/document/document-0309
 fn/document/document-0601
 fn/document/document-0701
@@ -1833,6 +1851,8 @@ fn/key/key-064
 fn/key/key-065
 fn/key/key-067
 fn/key/key-068
+fn/key/key-069
+fn/key/key-070
 fn/key/key-071
 fn/key/key-072
 fn/key/key-073
@@ -1843,12 +1863,14 @@ fn/key/key-077
 fn/key/key-078
 fn/key/key-079
 fn/key/key-080
+fn/key/key-081
 fn/key/key-082
 fn/key/key-083
 fn/key/key-084
 fn/key/key-085a
 fn/key/key-085b
 fn/key/key-086
+fn/key/key-088
 fn/key/key-089
 fn/key/key-091
 fn/key/key-092
@@ -2279,6 +2301,7 @@ insn/copy/copy-0102
 insn/copy/copy-0103
 insn/copy/copy-0201
 insn/copy/copy-0202
+insn/copy/copy-0203
 insn/copy/copy-0401
 insn/copy/copy-0609
 insn/copy/copy-0610
@@ -2335,6 +2358,7 @@ insn/copy/copy-4304
 insn/copy/copy-4305
 insn/copy/copy-4306
 insn/copy/copy-4801
+insn/copy/copy-4802
 insn/copy/copy-5201
 insn/element/element-0002
 insn/element/element-0004
@@ -2421,6 +2445,8 @@ insn/lre/lre-012
 insn/lre/lre-017
 insn/lre/lre-019
 insn/lre/lre-023
+insn/lre/lre-025
+insn/lre/lre-026
 insn/lre/lre-104
 insn/lre/lre-105
 insn/lre/lre-106
@@ -2762,6 +2788,7 @@ insn/sequence/sequence-0120
 insn/sequence/sequence-0121
 insn/sequence/sequence-0122
 insn/sequence/sequence-0123
+insn/sequence/sequence-0124
 insn/sequence/sequence-0126
 insn/sequence/sequence-0127
 insn/sequence/sequence-0128
@@ -2802,6 +2829,10 @@ insn/sequence/sequence-1203
 insn/sequence/sequence-1204
 insn/sequence/sequence-1205
 insn/sequence/sequence-1301
+insn/sequence/sequence-1401
+insn/sequence/sequence-1501
+insn/sequence/sequence-1601
+insn/sequence/sequence-1801
 insn/sequence/sequence-2001
 insn/sequence/sequence-2002
 insn/sequence/sequence-2101
@@ -2861,6 +2892,7 @@ insn/sort/sort-057
 insn/sort/sort-058
 insn/sort/sort-059
 insn/sort/sort-060
+insn/sort/sort-062
 insn/sort/sort-063
 insn/sort/sort-064
 insn/sort/sort-065
@@ -2879,6 +2911,10 @@ insn/sort/sort-077
 insn/try/try-001
 insn/try/try-003
 insn/try/try-006
+insn/try/try-007
+insn/try/try-008
+insn/try/try-009
+insn/try/try-010
 insn/try/try-012
 insn/try/try-014
 insn/try/try-016
@@ -2902,10 +2938,12 @@ insn/where-populated/coco-012
 insn/where-populated/coco-016
 insn/where-populated/coco-018
 insn/where-populated/coco-021
+insn/where-populated/coco-022
 insn/where-populated/coco-023
 insn/where-populated/coco-100
 insn/where-populated/coco-101
 insn/where-populated/coco-102
+insn/where-populated/coco-103
 insn/xsl-document/xsl-document-0101
 insn/xsl-document/xsl-document-0103
 insn/xsl-document/xsl-document-0104
@@ -2989,6 +3027,7 @@ misc/collations/collations-0403
 misc/collations/collations-0501
 misc/collations/collations-0502
 misc/collations/collations-0503
+misc/collations/collations-0601
 misc/collations/collations-1001
 misc/collations/collations-1002
 misc/collations/collations-1003
@@ -3075,6 +3114,7 @@ misc/error/error-0370a
 misc/error/error-0420a
 misc/error/error-0440a
 misc/error/error-0440b
+misc/error/error-0450a
 misc/error/error-0500a
 misc/error/error-0500b
 misc/error/error-0505a
@@ -3183,7 +3223,9 @@ misc/error/error-3360b
 misc/error/error-3360c
 misc/error/error-3362a
 misc/error/error-3362b
+misc/error/error-3365a
 misc/error/error-3368a
+misc/error/error-3375a
 misc/error/error-3400a
 misc/error/error-3410a
 misc/error/error-3480a
@@ -4303,6 +4345,9 @@ misc/seqtor/seqtor-002
 misc/seqtor/seqtor-003
 misc/seqtor/seqtor-004
 misc/seqtor/seqtor-027
+misc/seqtor/seqtor-030
+misc/seqtor/seqtor-032
+misc/seqtor/seqtor-033
 misc/seqtor/seqtor-036b
 misc/seqtor/seqtor-036c
 misc/seqtor/seqtor-036e
@@ -4324,6 +4369,8 @@ misc/seqtor/seqtor-040b
 misc/seqtor/seqtor-040c
 misc/seqtor/seqtor-040d
 misc/seqtor/seqtor-040e
+misc/seqtor/seqtor-041
+misc/seqtor/seqtor-042
 misc/seqtor/seqtor-101
 misc/unicode-90/unicode90-C-008
 misc/unicode-90/unicode90-C-010
@@ -4656,7 +4703,12 @@ misc/whitespace/whitespace-021
 misc/whitespace/whitespace-022
 misc/whitespace/whitespace-023
 misc/whitespace/whitespace-024
+type/arrays/arrays-304
+type/arrays/arrays-305
+type/arrays/square-array-021
 type/arrays/square-array-110
+type/arrays/square-array-120
+type/arrays/square-array-121
 type/arrays/square-array-201
 type/boolean/boolean-001
 type/boolean/boolean-002
@@ -4777,6 +4829,7 @@ type/date/date-014
 type/date/date-015
 type/date/date-016
 type/date/date-017
+type/date/date-019a
 type/date/date-021
 type/date/date-022
 type/date/date-023
@@ -4814,6 +4867,9 @@ type/date/date-091
 type/date/date-092
 type/maps/maps-003
 type/maps/maps-004
+type/maps/maps-005
+type/maps/maps-006
+type/maps/maps-007
 type/maps/maps-009
 type/maps/maps-011
 type/maps/maps-012
