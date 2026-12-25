@@ -549,7 +549,6 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 	}
 
 	// Save current state.
-	savedPrecedence := cc.precedence
 	savedBasePath := cc.basePath
 
 	// Imported stylesheet gets the current (lower) precedence.
@@ -558,8 +557,9 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 		return fmt.Errorf("XSLT: in imported %s: %w", href, err)
 	}
 
-	// After import: bump precedence so the importing stylesheet gets a higher one.
-	cc.precedence = savedPrecedence + 1
+	// After import: bump precedence so the importing stylesheet gets a higher
+	// one. The imported stylesheet may have raised it with its own imports.
+	cc.precedence++
 	cc.basePath = savedBasePath
 	return nil
 }
