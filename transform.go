@@ -835,13 +835,23 @@ func (instr *LiteralElement) Execute(ctx *TransformContext) error {
 	elt := goxml.NewElement()
 	elt.Name = instr.Name
 	elt.Prefix = instr.Prefix
-	if instr.Namespace != "" && instr.Prefix != "" {
-		elt.Namespaces[instr.Prefix] = instr.Namespace
-	}
 	// Propagate result namespaces to root-level output elements only.
 	// Child elements inherit namespace declarations in XML.
-	if _, isDoc := ctx.output().(*goxml.XMLDocument); isDoc {
+	parentDefault := ""
+	switch out := ctx.output().(type) {
+	case *goxml.XMLDocument:
 		maps.Copy(elt.Namespaces, ctx.Stylesheet.ResultNamespaces)
+		parentDefault = elt.Namespaces[""]
+	case *goxml.Element:
+		parentDefault = out.Namespaces[""]
+	}
+	// The element carries the binding of its own prefix, also of the default
+	// namespace, so that its namespace is known without its ancestors.
+	switch {
+	case instr.Namespace != "":
+		elt.Namespaces[instr.Prefix] = instr.Namespace
+	case instr.Prefix == "" && parentDefault != "":
+		elt.Namespaces[""] = ""
 	}
 	// Attributes from attribute sets come first, so that the element's own
 	// attributes override them.
