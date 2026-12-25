@@ -340,10 +340,12 @@ type XSLAnalyzeString struct {
 
 // KeyDefinition holds a compiled xsl:key declaration.
 type KeyDefinition struct {
-	Name      string  // key name (QName)
-	Match     Pattern // pattern for nodes to index
-	Use       string  // XPath expression for the key value
-	Composite bool    // composite="yes" means the key value is a sequence
+	Name      string        // key name (QName)
+	Match     Pattern       // pattern for nodes to index
+	Use       string        // XPath expression for the key value
+	Children  []Instruction // sequence constructor for the key value, if there is no use attribute
+	Composite bool          // composite="yes" means the key value is a sequence
+	BaseURI   string        // static base URI of the declaration
 }
 
 // XSLNumber generates a formatted number in the result tree.

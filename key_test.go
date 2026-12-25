@@ -3,6 +3,8 @@ package goxslt
 import (
 	"strings"
 	"testing"
+
+	"github.com/speedata/goxml"
 )
 
 // The key index is built on the first call of key(), here in the middle of
@@ -20,5 +22,89 @@ func TestKeyIndexKeepsCurrent(t *testing.T) {
 </xsl:stylesheet>`)
 	if want := `<out>a,b</out>`; !strings.Contains(result, want) {
 		t.Errorf("missing %s in %s", want, result)
+	}
+}
+
+func runKeyTest(t *testing.T, source, decls, body, want string) {
+	t.Helper()
+	result := runXSLT(t, source, `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">`+decls+
+		`<xsl:template match="/"><out>`+body+`</out></xsl:template></xsl:stylesheet>`)
+	if want == "" {
+		want = "<out />"
+	} else {
+		want = "<out>" + want + "</out>"
+	}
+	if !strings.Contains(result, want) {
+		t.Errorf("missing %s in %s", want, result)
+	}
+}
+
+func TestCompositeKey(t *testing.T) {
+	source := `<doc><i id="1" a="x" b="y"/><i id="2" a="xy" b=""/><i id="3" a="x"/><i id="4" a="x" b="y"/></doc>`
+	key := `<xsl:key name="k" match="i" use="@a, @b" composite="yes"/>`
+	for _, tc := range []struct{ value, want string }{
+		{"('x', 'y')", "1 4"},
+		{"('y', 'x')", ""},
+		{"('xy', '')", "2"},
+		{"'x'", "3"},
+		{"'xy'", ""},
+		{"()", ""},
+	} {
+		runKeyTest(t, source, key, `<xsl:value-of select="key('k', `+tc.value+`)/@id"/>`, tc.want)
+		runKeyTest(t, source, key, `<xsl:value-of select="key('k', `+tc.value+`, /doc)/@id"/>`, tc.want)
+		runKeyTest(t, source, key+`<xsl:template match="i"/><xsl:template match="key('k', `+tc.value+`)" priority="2"><xsl:value-of select="@id, ''"/></xsl:template>`,
+			`<xsl:variable name="r"><xsl:apply-templates select="doc/i"/></xsl:variable><xsl:value-of select="normalize-space($r)"/>`, tc.want)
+	}
+}
+
+func TestKeyContent(t *testing.T) {
+	source := `<doc><i id="1">b a</i><i id="2">b</i></doc>`
+	runKeyTest(t, source,
+		`<xsl:key name="k" match="i"><xsl:variable name="v" select="tokenize(.)"/><xsl:sequence select="$v"/></xsl:key>`,
+		`<xsl:variable name="v" select="'keep'"/><xsl:value-of select="key('k', 'b')/@id, key('k', 'a')/@id, $v"/>`,
+		"1 2 1 keep")
+}
+
+// Several declarations and several values must not disturb document order.
+func TestKeyDocumentOrder(t *testing.T) {
+	runKeyTest(t, `<doc><a id="1">x</a><b id="2">x</b><a id="3">y</a><b id="4">x</b></doc>`,
+		`<xsl:key name="k" match="b" use="."/><xsl:key name="k" match="a" use="."/>`,
+		`<xsl:value-of select="key('k', ('y', 'x'))/@id"/>`, "1 2 3 4")
+}
+
+// The key value is evaluated with the matched node as focus and sees global
+// variables only, wherever the index is built.
+func TestKeyIndexScope(t *testing.T) {
+	runKeyTest(t, `<doc><i id="1">x</i></doc>`,
+		`<xsl:variable name="p" select="'g-'"/><xsl:key name="k" match="i" use="concat($p, ., position())"/>`,
+		`<xsl:variable name="d" select="."/><xsl:variable name="p" select="'l-'"/><xsl:for-each select="'a', 'g-x1'"><xsl:value-of select="key('k', ., $d)/@id"/></xsl:for-each>`,
+		"1")
+}
+
+func TestKeyUseOrContent(t *testing.T) {
+	for _, key := range []string{
+		`<xsl:key name="k" match="i"/>`,
+		`<xsl:key name="k" match="i" use="17">twelve</xsl:key>`,
+		`<xsl:key name="k" match="i" use="17"><xsl:sequence select="1"/></xsl:key>`,
+	} {
+		doc, err := goxml.Parse(strings.NewReader(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">` + key + `</xsl:stylesheet>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Compile(doc)
+		if err == nil || !strings.Contains(err.Error(), "XTSE1205") {
+			t.Errorf("%s: got %v, want XTSE1205", key, err)
+		}
+	}
+}
+
+func TestExpandTextBoolean(t *testing.T) {
+	for value, want := range map[string]string{"yes": "2", "true": "2", "1": "2", "no": "{1+1}", "false": "{1+1}", "0": "{1+1}"} {
+		result := runXSLT(t, `<doc/>`, `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/" expand-text="`+value+`"><out>{1+1}</out></xsl:template>
+</xsl:stylesheet>`)
+		if want = "<out>" + want + "</out>"; !strings.Contains(result, want) {
+			t.Errorf("expand-text=%s: missing %s in %s", value, want, result)
+		}
 	}
 }

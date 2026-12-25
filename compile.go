@@ -366,7 +366,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 	cc.modules = append(cc.modules, root)
 
 	// Read expand-text from root element (XSLT 3.0 Text Value Templates).
-	if attrValue(root, "expand-text") == "yes" {
+	if isYes(attrValue(root, "expand-text")) {
 		cc.expandText = true
 	}
 
@@ -502,15 +502,21 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			if matchStr == "" {
 				return fmt.Errorf("XSLT: xsl:key missing match attribute (line %d)", elt.Line)
 			}
-			use := attrValue(elt, "use")
-			if use == "" {
-				return fmt.Errorf("XSLT: xsl:key missing use attribute (line %d)", elt.Line)
+			expandText := cc.expandText
+			if et := attrValue(elt, "expand-text"); et != "" {
+				expandText = isYes(et)
 			}
-			// XTSE0010: xsl:key must not contain child elements when use is specified.
-			for _, child := range elt.Children() {
-				if _, ok := child.(*goxml.Element); ok {
-					return fmt.Errorf("XTSE0010: xsl:key must not contain child elements (line %d)", elt.Line)
-				}
+			children, err := compileChildren(elt, expandText, cc.ss.Namespaces)
+			if err != nil {
+				return err
+			}
+			// XTSE1205: the key value comes either from use or from the content.
+			use := attrValue(elt, "use")
+			if use != "" && len(children) > 0 {
+				return fmt.Errorf("XTSE1205: xsl:key must not have both a use attribute and content (line %d)", elt.Line)
+			}
+			if use == "" && len(children) == 0 {
+				return fmt.Errorf("XTSE1205: xsl:key needs a use attribute or content (line %d)", elt.Line)
 			}
 			pat, err := parseMatchPattern(matchStr, patternNamespaces(elt))
 			if err != nil {
@@ -528,7 +534,14 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 					return fmt.Errorf("XTSE1222: xsl:key declarations with name '%s' have inconsistent composite attribute (line %d)", name, elt.Line)
 				}
 			}
-			cc.ss.Keys = append(cc.ss.Keys, KeyDefinition{Name: expandedName, Match: pat, Use: use, Composite: composite})
+			cc.ss.Keys = append(cc.ss.Keys, KeyDefinition{
+				Name:      expandedName,
+				Match:     pat,
+				Use:       use,
+				Children:  children,
+				Composite: composite,
+				BaseURI:   staticBaseURI(cc.moduleURI, elt),
+			})
 		case "mode":
 			name := attrValue(elt, "name")
 			onNoMatch := attrValue(elt, "on-no-match")
@@ -822,7 +835,7 @@ func compileChildren(parent *goxml.Element, expandText bool, namespaces ...map[s
 func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[string]string) (Instruction, error) {
 	// Any XSL element can override expand-text for its subtree.
 	if et := attrValue(elt, "expand-text"); et != "" {
-		expandText = et == "yes"
+		expandText = isYes(et)
 	}
 	switch elt.Name {
 	case "apply-templates":
@@ -915,7 +928,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		// xsl:text can have its own expand-text attribute
 		localExpand := expandText
 		if et := attrValue(elt, "expand-text"); et != "" {
-			localExpand = et == "yes"
+			localExpand = isYes(et)
 		}
 		var sb strings.Builder
 		for _, child := range elt.Children() {
@@ -1265,7 +1278,7 @@ func compileLiteralElement(elt *goxml.Element, expandText bool, namespaces ...ma
 	// Check for xsl:expand-text attribute on literal elements
 	for _, attr := range elt.Attributes() {
 		if attr.Name == "expand-text" && attr.Namespace == xslNS {
-			expandText = attr.Value == "yes"
+			expandText = isYes(attr.Value)
 			break
 		}
 	}
@@ -1328,7 +1341,7 @@ func compileTemplateBody(elt *goxml.Element, expandText bool, namespaces ...map[
 
 	// xsl:template can have its own expand-text attribute
 	if et := attrValue(elt, "expand-text"); et != "" {
-		expandText = et == "yes"
+		expandText = isYes(et)
 	}
 
 	var params []TemplateParam
@@ -2283,6 +2296,15 @@ func booleanAttr(elt *goxml.Element, instr, name string, def bool) (bool, error)
 	default:
 		return false, fmt.Errorf("XTSE0020: %s %s='%s' is not a valid xs:boolean value (line %d)", instr, name, v, elt.Line)
 	}
+}
+
+// isYes reports whether a yes-or-no attribute value means yes.
+func isYes(v string) bool {
+	switch strings.TrimSpace(v) {
+	case "yes", "true", "1":
+		return true
+	}
+	return false
 }
 
 // expandQName expands a prefixed QName to Clark notation {uri}local using the

@@ -70,7 +70,7 @@ func (cc *compileContext) compileAttributeSet(elt *goxml.Element) error {
 	}
 	expandText := cc.expandText
 	if et := attrValue(elt, "expand-text"); et != "" {
-		expandText = strings.TrimSpace(et) == "yes"
+		expandText = isYes(et)
 	}
 
 	decl := &AttributeSetDecl{
@@ -203,13 +203,20 @@ func (tc *TransformContext) applyAttributeSets(names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
+	defer tc.enterGlobalScope()()
+	return tc.expandAttributeSets(names)
+}
+
+// enterGlobalScope starts a variable scope for a declaration that is evaluated
+// in the middle of a template: global variables are not shadowed by local ones
+// of the same name. The returned function restores the previous scope.
+func (tc *TransformContext) enterGlobalScope() func() {
 	origCtx := tc.XPath.Ctx
 	tc.XPath.Ctx = goxpath.CopyContext(origCtx)
-	defer func() { tc.XPath.Ctx = origCtx }()
 	for name, val := range tc.globalVars {
 		tc.XPath.SetVariable(name, val)
 	}
-	return tc.expandAttributeSets(names)
+	return func() { tc.XPath.Ctx = origCtx }
 }
 
 func (tc *TransformContext) expandAttributeSets(names []string) error {

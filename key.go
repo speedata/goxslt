@@ -1,0 +1,192 @@
+package goxslt
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/speedata/goxml"
+	"github.com/speedata/goxpath"
+)
+
+// keyIndex maps the key values of one xsl:key name to the matching nodes.
+// Values are compared as strings.
+type keyIndex struct {
+	entries   map[string][]goxml.XMLNode
+	composite bool
+}
+
+func (tc *TransformContext) newKeyIndex(keyName string) *keyIndex {
+	idx := &keyIndex{entries: make(map[string][]goxml.XMLNode)}
+	for _, kd := range tc.Stylesheet.Keys {
+		// All declarations of a name agree on composite (XTSE1222).
+		if kd.Name == keyName {
+			idx.composite = kd.Composite
+			break
+		}
+	}
+	return idx
+}
+
+// entryKeys returns the index entries for a key value: one for each item, or
+// with composite="yes" a single one for the whole sequence.
+func (idx *keyIndex) entryKeys(value goxpath.Sequence) []string {
+	if !idx.composite {
+		keys := make([]string, len(value))
+		for i, item := range value {
+			keys[i] = goxpath.ItemStringvalue(item)
+		}
+		return keys
+	}
+	// The lengths keep ("ab", "c") and ("a", "bc") apart.
+	var sb strings.Builder
+	for _, item := range value {
+		s := goxpath.ItemStringvalue(item)
+		sb.WriteString(strconv.Itoa(len(s)))
+		sb.WriteByte(':')
+		sb.WriteString(s)
+	}
+	return []string{sb.String()}
+}
+
+// lookup returns the nodes with the given key value in document order, without
+// duplicates.
+func (idx *keyIndex) lookup(value goxpath.Sequence) []goxml.XMLNode {
+	var nodes goxml.SortByDocumentOrder
+	for _, key := range idx.entryKeys(value) {
+		nodes = append(nodes, idx.entries[key]...)
+	}
+	return nodes.SortAndEliminateDuplicates()
+}
+
+// buildKeyIndex builds the index for the named key for the source document.
+func (tc *TransformContext) buildKeyIndex(keyName string) *keyIndex {
+	return tc.buildKeyIndexFrom(keyName, tc.SourceDoc)
+}
+
+// buildKeyIndexFrom builds the index for the named key by traversing the tree
+// rooted at root and evaluating the key value for each matching node.
+func (tc *TransformContext) buildKeyIndexFrom(keyName string, root goxml.XMLNode) *keyIndex {
+	idx := tc.newKeyIndex(keyName)
+
+	// Guard against recursive key index building (e.g. key() in a match pattern
+	// of an xsl:key triggers building the same index).
+	if tc.buildingKeyIndex == nil {
+		tc.buildingKeyIndex = make(map[string]bool)
+	}
+	if tc.buildingKeyIndex[keyName] {
+		return idx
+	}
+	tc.buildingKeyIndex[keyName] = true
+	defer func() { delete(tc.buildingKeyIndex, keyName) }()
+
+	// The index may be built in the middle of an XPath evaluation, so the
+	// focus, current() and the variables must be intact afterwards.
+	defer tc.enterGlobalScope()()
+	defer tc.enterTemplate(nil)()
+	prevNode, prevItem := tc.CurrentNode, tc.CurrentItem
+	defer func() { tc.CurrentNode, tc.CurrentItem = prevNode, prevItem }()
+
+	for _, kd := range tc.Stylesheet.Keys {
+		if kd.Name != keyName {
+			continue
+		}
+		walkNodes(root, func(node goxml.XMLNode) {
+			if !kd.Match.Matches(node, tc.MatchCtx) {
+				return
+			}
+			tc.CurrentNode, tc.CurrentItem = node, nil
+			tc.XPath.Ctx.Pos = 1
+			tc.XPath.Ctx.SetSize(1)
+			value, err := tc.keyValue(&kd)
+			if err != nil {
+				return
+			}
+			for _, key := range idx.entryKeys(value) {
+				idx.entries[key] = append(idx.entries[key], node)
+			}
+		})
+	}
+	return idx
+}
+
+// keyValue evaluates the key value for the current node.
+func (tc *TransformContext) keyValue(kd *KeyDefinition) (value goxpath.Sequence, err error) {
+	err = tc.withBaseURI(kd.BaseURI, func() error {
+		if kd.Use != "" {
+			value, err = tc.evalXPath(kd.Use)
+		} else {
+			value, err = tc.variableContent(kd.Children, false)
+		}
+		return err
+	})
+	return value, err
+}
+
+// registerKeyFunction registers the key() XPath function for this transformation.
+func (tc *TransformContext) registerKeyFunction(ss *Stylesheet) {
+	tc.XPath.Ctx.RegisterFunction(&goxpath.Function{
+		Name:      "key",
+		Namespace: "http://www.w3.org/2005/xpath-functions",
+		MinArg:    2,
+		MaxArg:    3,
+		F: func(xpCtx *goxpath.Context, args []goxpath.Sequence) (goxpath.Sequence, error) {
+			keyName := expandQName(args[0].Stringvalue(), xpCtx.Namespaces)
+
+			// XTDE1260: check that a key with this name has been defined.
+			keyExists := false
+			for _, kd := range ss.Keys {
+				if kd.Name == keyName {
+					keyExists = true
+					break
+				}
+			}
+			if !keyExists {
+				return nil, fmt.Errorf("XTDE1260: no key named '%s' has been defined", keyName)
+			}
+
+			var idx *keyIndex
+			if len(args) >= 3 && len(args[2]) > 0 {
+				// 3-arg form: build index from each subtree root in arg3.
+				idx = tc.newKeyIndex(keyName)
+				for _, item := range args[2] {
+					if node, ok := item.(goxml.XMLNode); ok {
+						for k, nodes := range tc.buildKeyIndexFrom(keyName, node).entries {
+							idx.entries[k] = append(idx.entries[k], nodes...)
+						}
+					}
+				}
+			} else {
+				// 2-arg form: determine document root from context node.
+				var docRoot *goxml.XMLDocument
+				ctxSeq := xpCtx.GetContextSequence()
+				if len(ctxSeq) > 0 {
+					if node, ok := ctxSeq[0].(goxml.XMLNode); ok {
+						if dr, ok := documentRoot(node).(*goxml.XMLDocument); ok {
+							docRoot = dr
+						}
+					}
+				}
+				if docRoot == nil || docRoot == tc.SourceDoc {
+					// Source document: use cache.
+					var ok bool
+					idx, ok = tc.keyIndexCache[keyName]
+					if !ok {
+						idx = tc.buildKeyIndex(keyName)
+						tc.keyIndexCache[keyName] = idx
+					}
+				} else {
+					// RTF or other document: build fresh index.
+					idx = tc.buildKeyIndexFrom(keyName, docRoot)
+				}
+			}
+
+			nodes := idx.lookup(args[1])
+			seq := make(goxpath.Sequence, len(nodes))
+			for i, n := range nodes {
+				seq[i] = n
+			}
+			return seq, nil
+		},
+	})
+}
