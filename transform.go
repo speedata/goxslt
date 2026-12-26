@@ -2664,8 +2664,7 @@ func (b *ShallowCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) 
 // loadDocument loads an external XML document by URI, resolving relative paths
 // against the stylesheet's base path. document(”) returns the stylesheet itself.
 // Documents are cached so that repeated calls return the same instance.
-// xsl:strip-space applies to the loaded documents, but not to the stylesheet
-// and not to documents loaded with doc(), which goxpath implements.
+// xsl:strip-space applies to the loaded documents, but not to the stylesheet.
 func (tc *TransformContext) loadDocument(uri, baseURI string) (*goxml.XMLDocument, error) {
 	if uri == "" {
 		// document('') returns the stylesheet document itself.
@@ -2727,6 +2726,28 @@ func (tc *TransformContext) registerDocumentFunction() {
 				return goxpath.Sequence{}, nil
 			}
 			return seq, nil
+		},
+	})
+	// doc() replaces the function of goxpath, so that xsl:strip-space applies and
+	// doc() and document() return the same node for the same URI.
+	tc.XPath.Ctx.RegisterFunction(&goxpath.Function{
+		Name:      "doc",
+		Namespace: nsFN,
+		MinArg:    1,
+		MaxArg:    1,
+		F: func(xpCtx *goxpath.Context, args []goxpath.Sequence) (goxpath.Sequence, error) {
+			uri, err := goxpath.StringValue(args[0])
+			if err != nil {
+				return nil, err
+			}
+			if uri == "" {
+				return goxpath.Sequence{}, nil
+			}
+			doc, err := tc.loadDocument(uri, storeBaseURI(xpCtx))
+			if err != nil {
+				return nil, fmt.Errorf("doc('%s'): %w", uri, err)
+			}
+			return goxpath.Sequence{doc}, nil
 		},
 	})
 }

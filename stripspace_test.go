@@ -102,10 +102,11 @@ func TestStripSpaceImport(t *testing.T) {
 func TestStripSpaceDocument(t *testing.T) {
 	got := transformFiles(t, map[string]string{
 		"main.xsl": xslHead + `<xsl:strip-space elements="r"/>
-			<xsl:template match="/"><xsl:copy-of select="document('other.xml')"/></xsl:template></xsl:stylesheet>`,
+			<xsl:template match="/"><xsl:copy-of select="document('other.xml'), doc('other.xml')"/>
+			<xsl:value-of select="doc('other.xml') is document('other.xml')"/></xsl:template></xsl:stylesheet>`,
 		"other.xml": `<r> <a> </a> </r>`,
 	}, `<x/>`)
-	if want := `<r><a> </a></r>`; got != want {
+	if want := `<r><a> </a></r><r><a> </a></r>true`; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
