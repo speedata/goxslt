@@ -1433,10 +1433,16 @@ func compileAttribute(elt *goxml.Element, expandText bool, namespaces map[string
 	}
 
 	var nsAVT AVT
-	if nsStr := attrValue(elt, "namespace"); nsStr != "" {
-		nsAVT, err = parseAVT(nsStr)
-		if err != nil {
+	for _, attr := range elt.Attributes() {
+		if attr.Name != "namespace" || attr.Namespace != "" {
+			continue
+		}
+		if nsAVT, err = parseAVT(attr.Value); err != nil {
 			return nil, fmt.Errorf("XSLT: error parsing namespace AVT in xsl:attribute: %w", err)
+		}
+		if len(nsAVT.Parts) == 0 {
+			// namespace="" is not the same as no namespace attribute.
+			nsAVT.Parts = []AVTPart{{}}
 		}
 	}
 

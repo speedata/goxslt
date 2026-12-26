@@ -2011,13 +2011,12 @@ func (instr *XSLAttribute) Execute(ctx *TransformContext) error {
 	output := ctx.output()
 	switch o := output.(type) {
 	case *goxml.Element:
-		o.SetAttribute(xml.Attr{Name: xml.Name{Local: name}, Value: value})
+		return ctx.setAttribute(o, instr, name, value)
 	case *goxml.XMLDocument:
 		// If the output is a document, try to find the last element child.
 		for i := len(o.Children()) - 1; i >= 0; i-- {
 			if elt, ok := o.Children()[i].(*goxml.Element); ok {
-				elt.SetAttribute(xml.Attr{Name: xml.Name{Local: name}, Value: value})
-				return nil
+				return ctx.setAttribute(elt, instr, name, value)
 			}
 		}
 		return ctx.appendStandaloneAttribute(instr, name, value)
@@ -2026,7 +2025,66 @@ func (instr *XSLAttribute) Execute(ctx *TransformContext) error {
 	default:
 		return fmt.Errorf("xsl:attribute '%s': output is not an element (%T)", name, output)
 	}
+}
+
+// setAttribute sets the attribute that instr creates on elt. With a namespace
+// attribute, elt gets a declaration for the prefix (XSLT 3.0 §11.3).
+func (ctx *TransformContext) setAttribute(elt *goxml.Element, instr *XSLAttribute, name, value string) error {
+	if len(instr.Namespace.Parts) == 0 {
+		elt.SetAttribute(xml.Attr{Name: xml.Name{Local: name}, Value: value})
+		return nil
+	}
+	uri, err := ctx.evalAVT(instr.Namespace)
+	if err != nil {
+		return fmt.Errorf("xsl:attribute namespace: %w", err)
+	}
+	prefix, local, ok := strings.Cut(name, ":")
+	if !ok {
+		prefix, local = "", name
+	}
+	if uri == "" {
+		prefix = ""
+	} else {
+		prefix = declareAttributePrefix(elt, prefix, uri)
+	}
+	// SetAttribute would make the prefix a part of the name.
+	elt.Append(&goxml.Attribute{Name: local, Namespace: uri, Prefix: prefix, Value: value})
 	return nil
+}
+
+// declareAttributePrefix returns a prefix that is bound to uri on elt, and
+// declares it if necessary. This is the requested prefix, unless it is empty,
+// reserved or bound to another namespace on elt.
+func declareAttributePrefix(elt *goxml.Element, prefix, uri string) string {
+	const xmlNS = "http://www.w3.org/XML/1998/namespace"
+	if uri == xmlNS {
+		return "xml"
+	}
+	free := func(p string) bool {
+		if bound, ok := elt.Namespaces[p]; ok {
+			return bound == uri
+		}
+		// The element may use a prefix without a declaration of its own.
+		return p != elt.Prefix
+	}
+	switch prefix {
+	case "":
+		// Prefer a prefix that elt already has for the namespace.
+		for _, p := range slices.Sorted(maps.Keys(elt.Namespaces)) {
+			if p != "" && elt.Namespaces[p] == uri {
+				return p
+			}
+		}
+		prefix = "ns"
+	case "xml", "xmlns":
+		prefix = "ns"
+	}
+	candidate := prefix
+	for i := 1; !free(candidate); i++ {
+		candidate = fmt.Sprintf("%s_%d", prefix, i)
+	}
+	elt.Namespaces[candidate] = uri
+	return candidate
 }
 
 // appendStandaloneAttribute appends an attribute node without a parent.
