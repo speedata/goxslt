@@ -1,5 +1,7 @@
 package goxslt
 
+import "github.com/speedata/goxpath"
+
 // Instruction is a compiled XSLT instruction that can be executed during
 // transformation.
 type Instruction interface {
@@ -342,13 +344,14 @@ type XSLAnalyzeString struct {
 
 // KeyDefinition holds a compiled xsl:key declaration.
 type KeyDefinition struct {
-	Name                string        // key name (QName)
-	Match               Pattern       // pattern for nodes to index
-	Use                 string        // XPath expression for the key value
-	Children            []Instruction // sequence constructor for the key value, if there is no use attribute
-	Composite           bool          // composite="yes" means the key value is a sequence
-	BaseURI             string        // static base URI of the declaration
-	BackwardsCompatible bool          // effective version below 2.0: key values are compared as strings
+	Name                string            // key name (QName)
+	Match               Pattern           // pattern for nodes to index
+	Use                 string            // XPath expression for the key value
+	Children            []Instruction     // sequence constructor for the key value, if there is no use attribute
+	Composite           bool              // composite="yes" means the key value is a sequence
+	Collation           goxpath.Collation // collation for strings
+	BaseURI             string            // static base URI of the declaration
+	BackwardsCompatible bool              // effective version below 2.0: key values are compared as strings
 }
 
 // XSLNumber generates a formatted number in the result tree.

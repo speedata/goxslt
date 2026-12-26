@@ -2,8 +2,6 @@ package goxslt
 
 import (
 	"fmt"
-	"net/url"
-	"strings"
 
 	"github.com/speedata/goxml"
 	"github.com/speedata/goxpath"
@@ -225,13 +223,7 @@ func (instr *XSLForEachGroup) collation(ctx *TransformContext) (goxpath.Collatio
 	if err != nil {
 		return nil, fmt.Errorf("xsl:for-each-group collation: %w", err)
 	}
-	uri = strings.TrimSpace(uri)
-	if u, err := url.Parse(uri); err == nil && !u.IsAbs() && ctx.baseURI() != "" {
-		if uri, err = resolveURI(ctx.baseURI(), uri); err != nil {
-			return nil, fmt.Errorf("XTDE1110: xsl:for-each-group collation: %w", err)
-		}
-	}
-	coll, err := goxpath.ResolveCollation(uri)
+	coll, err := resolveCollation(ctx.baseURI(), uri)
 	if err != nil {
 		return nil, fmt.Errorf("XTDE1110: xsl:for-each-group collation: %w", err)
 	}

@@ -540,11 +540,21 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			if err != nil {
 				return err
 			}
+			coll, err := cc.keyCollation(elt)
+			if err != nil {
+				return err
+			}
 			expandedName := expandQName(name, elt.Namespaces)
-			// XTSE1222: all xsl:key declarations with the same name must have
-			// the same effective value for the composite attribute.
+			// All xsl:key declarations with the same name must have the same
+			// effective collation and value for the composite attribute.
 			for _, existing := range cc.ss.Keys {
-				if existing.Name == expandedName && existing.Composite != composite {
+				if existing.Name != expandedName {
+					continue
+				}
+				if existing.Collation.URI() != coll.URI() {
+					return fmt.Errorf("XTSE1220: xsl:key declarations with name '%s' have different collations (line %d)", name, elt.Line)
+				}
+				if existing.Composite != composite {
 					return fmt.Errorf("XTSE1222: xsl:key declarations with name '%s' have inconsistent composite attribute (line %d)", name, elt.Line)
 				}
 			}
@@ -554,6 +564,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				Use:                 use,
 				Children:            children,
 				Composite:           composite,
+				Collation:           coll,
 				BackwardsCompatible: effectiveVersion(elt) < 2,
 				BaseURI:             staticBaseURI(cc.moduleURI, elt),
 			})

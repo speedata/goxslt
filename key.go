@@ -12,6 +12,7 @@ import (
 type keyIndex struct {
 	entries   map[string][]goxml.XMLNode
 	composite bool
+	coll      goxpath.Collation
 	asStrings bool // XSLT 1.0 behavior: compare the string values
 }
 
@@ -19,8 +20,10 @@ func (tc *TransformContext) newKeyIndex(keyName string) *keyIndex {
 	idx := &keyIndex{entries: make(map[string][]goxml.XMLNode)}
 	for _, kd := range tc.Stylesheet.Keys {
 		if kd.Name == keyName {
-			// All declarations of a name agree on composite (XTSE1222).
+			// All declarations of a name agree on the collation and on
+			// composite (XTSE1220, XTSE1222).
 			idx.composite = kd.Composite
+			idx.coll = kd.Collation
 			idx.asStrings = idx.asStrings || kd.BackwardsCompatible
 		}
 	}
@@ -34,12 +37,12 @@ func (idx *keyIndex) entryKeys(value goxpath.Sequence) []string {
 	for _, item := range flattenArrays(value) {
 		switch {
 		case idx.asStrings:
-			keys = append(keys, goxpath.ItemStringvalue(item))
+			keys = append(keys, idx.coll.Key(goxpath.ItemStringvalue(item)))
 		case !idx.composite && isNaN(item):
 			// Single values are compared with eq, where NaN equals nothing,
 			// composite ones with deep-equal().
 		default:
-			keys = append(keys, atomicKey(item, nil))
+			keys = append(keys, atomicKey(item, idx.coll))
 		}
 	}
 	if !idx.composite {

@@ -136,3 +136,63 @@ func TestKeyParentlessTree(t *testing.T) {
 		`<xsl:variable name="v" as="element()"><r><i id="tree">x</i></r></xsl:variable><xsl:value-of select="$v/i/key('k', 'x')/@id, $v/key('k', 'x')/@id"/>`,
 		"tree tree")
 }
+
+const (
+	collBase = "http://www.w3.org/2005/xpath-functions/collation/"
+	collCI   = collBase + "html-ascii-case-insensitive"
+	collUCA1 = "http://www.w3.org/2013/collation/UCA?lang=de;strength=primary"
+)
+
+func TestKeyCollation(t *testing.T) {
+	source := `<doc><i id="1" a="x">Thou</i><i id="2" a="X">thou</i><i id="3" a="y">thöu</i><i id="4" a="x">4</i></doc>`
+	key := func(attrs string) string { return `<xsl:key name="k" match="i" ` + attrs + `/>` }
+	for _, tc := range []struct{ name, decls, value, want string }{
+		{"default", key(`use="."`), "'thou'", "2"},
+		{"codepoint", key(`use="." collation="` + collBase + `codepoint"`), "'thou'", "2"},
+		{"case-insensitive", key(`use="." collation="` + collCI + `"`), "'THOU'", "1 2"},
+		{"whitespace", key(`use="." collation=" ` + collCI + ` "`), "'THOU'", "1 2"},
+		{"UCA", key(`use="." collation="` + collUCA1 + `"`), "'thou'", "1 2 3"},
+		{"relative", key(`use="." xml:base="` + collBase + `" collation="html-ascii-case-insensitive"`), "'THOU'", "1 2"},
+		{"composite", key(`use="., @a" composite="yes" collation="` + collCI + `"`), "('THOU', 'x')", "1 2"},
+		{"version 1.0", key(`use="." version="1.0" collation="` + collCI + `"`), "('THOU', 4)", "1 2 4"},
+		{"numbers", key(`use="number(@id)" collation="` + collCI + `"`), "2", "2"},
+		{"default-collation", key(`use="." default-collation="` + collCI + `"`), "'THOU'", "1 2"},
+		{"default-collation list", key(`use="." default-collation="urn:x ` + collCI + ` ` + collBase + `codepoint"`), "'THOU'", "1 2"},
+		{"collation wins", key(`use="." default-collation="` + collCI + `" collation="` + collBase + `codepoint"`), "'thou'", "2"},
+		{"same effective collation", key(`use="." collation="`+collCI+`"`) + key(`use="@a" default-collation="`+collCI+`"`), "('THOU', 'x')", "1 2 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runKeyTest(t, source, tc.decls, `<xsl:value-of select="key('k', `+tc.value+`)/@id"/>`, tc.want)
+			runKeyTest(t, source, tc.decls, `<xsl:value-of select="key('k', `+tc.value+`, /doc)/@id"/>`, tc.want)
+		})
+	}
+}
+
+// The default-collation of the stylesheet applies to all its keys.
+func TestKeyDefaultCollationOfStylesheet(t *testing.T) {
+	got, err := transformWith(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" default-collation="`+collCI+`">
+<xsl:key name="k" match="i" use="."/><xsl:template match="/"><out><xsl:value-of select="count(key('k', 'A'))"/></out></xsl:template></xsl:stylesheet>`, `<r><i>a</i><i>A</i></r>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "<out>2</out>"; !strings.Contains(got, want) {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+func TestKeyCollationErrors(t *testing.T) {
+	for _, tc := range []struct{ decls, want string }{
+		{`<xsl:key name="k" match="i" use="." collation="urn:x"/>`, "XTSE1210"},
+		{`<xsl:key name="k" match="i" use="." default-collation="urn:x urn:y"/>`, "XTSE0125"},
+		{`<xsl:key name="k" match="i" use="." collation="` + collCI + `"/><xsl:key name="k" match="j" use="."/>`, "XTSE1220"},
+	} {
+		_, err := transformWith(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">`+tc.decls+`</xsl:stylesheet>`, `<r/>`)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got error %v, want %s", tc.decls, err, tc.want)
+		}
+	}
+	// The same collation, once explicitly and once by default.
+	runKeyTest(t, `<r><i>a</i><j>a</j></r>`,
+		`<xsl:key name="k" match="i" use="." collation="`+collBase+`codepoint"/><xsl:key name="k" match="j" use="."/>`,
+		`<xsl:value-of select="count(key('k', 'a'))"/>`, "2")
+}
