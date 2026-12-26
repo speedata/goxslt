@@ -333,12 +333,13 @@ func (ctx *TransformContext) evalSimpleContent(children []Instruction, sep strin
 }
 
 // joinSimpleContent builds the string value of a simple content constructor
-// from the items of its sequence, see evalSimpleContent.
+// from the items of its sequence, see evalSimpleContent. Arrays are atomized
+// after the text nodes are merged, so text nodes in an array stay separate.
 func joinSimpleContent(seq goxpath.Sequence, sep string) string {
 	var items []string
 	inText := false // last item is a text node that may grow
-	var add func(goxpath.Sequence)
-	add = func(seq goxpath.Sequence) {
+	var add func(seq goxpath.Sequence, inArray bool)
+	add = func(seq goxpath.Sequence, inArray bool) {
 		for _, item := range seq {
 			switch t := item.(type) {
 			case goxml.CharData:
@@ -349,11 +350,12 @@ func joinSimpleContent(seq goxpath.Sequence, sep string) string {
 					items[len(items)-1] += t.Contents
 				} else {
 					items = append(items, t.Contents)
-					inText = true
+					inText = !inArray
 				}
 			case *goxpath.XPathArray:
+				inText = false
 				for _, member := range t.Members {
-					add(member)
+					add(member, true)
 				}
 			default:
 				inText = false
@@ -361,7 +363,7 @@ func joinSimpleContent(seq goxpath.Sequence, sep string) string {
 			}
 		}
 	}
-	add(seq)
+	add(seq, false)
 	return strings.Join(items, sep)
 }
 
@@ -889,7 +891,7 @@ func (instr *XSLValueOf) Execute(ctx *TransformContext) error {
 		if instr.Separator != nil {
 			sep = *instr.Separator
 		}
-		text = result.StringvalueJoin(sep)
+		text = joinSimpleContent(result, sep)
 	} else if len(instr.Children) > 0 {
 		sep := ""
 		if instr.Separator != nil {
@@ -1982,7 +1984,7 @@ func (instr *XSLAttribute) Execute(ctx *TransformContext) error {
 				return fmt.Errorf("xsl:attribute separator: %w", err)
 			}
 		}
-		value = result.StringvalueJoin(sep)
+		value = joinSimpleContent(result, sep)
 	} else if len(instr.Children) > 0 {
 		sep := ""
 		if instr.Separator != nil {
