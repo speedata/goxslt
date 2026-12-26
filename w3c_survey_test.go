@@ -1,6 +1,7 @@
 package goxslt
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -31,6 +32,20 @@ const w3cSlowSet = "misc/unicode-90"
 // surveyWorkers is the number of test sets the survey runs at the same time.
 // It stays well below the number of CPUs because of the 5s per-test timeout.
 var surveyWorkers = min(4, max(1, runtime.NumCPU()/2))
+
+// surveyCaseTimeout is the time limit for a single test case. The cases of
+// w3cSlowSet get more, because some of them take 4s even on an idle machine.
+const (
+	surveyCaseTimeout  = 5 * time.Second
+	slowSetCaseTimeout = 20 * time.Second
+)
+
+// slowSetWorkers is the number of processes that run w3cSlowSet. The settings
+// in slowSetEnv keep them from spending most of their time in the garbage
+// collector, and limit the memory of the few that have a large document.
+const slowSetWorkers = 4
+
+var slowSetEnv = []string{"GOMAXPROCS=3", "GOGC=400", "GOMEMLIMIT=3GiB"}
 
 // TestW3CSurvey runs ALL test cases from ALL test sets using subprocess isolation
 // and produces a comprehensive report. Skipped by default.
@@ -86,8 +101,8 @@ func TestW3CSurvey(t *testing.T) {
 			t.Errorf("%s: %v", stats.File, o.err)
 		}
 		allStats = append(allStats, stats)
-		fmt.Printf("  %-10s %-40s pass=%d fail=%d panic=%d skip=%d n/a=%d total=%d\n",
-			stats.Category, stats.Name, stats.Pass, stats.Fail, stats.Panic, stats.Skip, stats.NA, stats.Total)
+		fmt.Printf("  %-10s %-40s pass=%d fail=%d panic=%d skip=%d n/a=%d total=%d slowest=%.1fs\n",
+			stats.Category, stats.Name, stats.Pass, stats.Fail, stats.Panic, stats.Skip, stats.NA, stats.Total, stats.Slowest)
 	}
 	for o := range runSurveySets(testBinary, files, surveyWorkers) {
 		record(o)
@@ -159,6 +174,7 @@ type surveySetResult struct {
 	Errors    map[string]int `json:"errors"`
 	NAReasons map[string]int `json:"naReasons"`
 	Passed    []string       `json:"passed"`
+	Slowest   float64        `json:"slowest"` // seconds of the slowest case
 }
 
 // key returns the baseline key of a test case in this set.
@@ -191,17 +207,116 @@ func runSurveySet(testBinary, tsFile string) (surveySetStats, error) {
 		stats.Cases = append(stats.Cases, tc.Name)
 	}
 
-	// Subprocess timeout: scale with the number of test cases in the set.
-	// Each test gets a 5s per-test timeout in runSurveyTestCaseWithTimeout,
-	// plus typical overhead. We allow ~1s/test plus 30s headroom, capped
-	// at 15 minutes so a single pathological set can't stall the survey.
-	secs := max(min(len(ts.TestCases)+30, 900), 30)
+	if stats.Category+"/"+stats.Dir != w3cSlowSet {
+		stats.surveySetResult = runSurveyCases(testBinary, tsFile, ts, 0, len(ts.TestCases))
+		return stats, nil
+	}
+
+	// One worker starts with the blocks that have the largest documents, the
+	// others with the smallest. So the two largest ones, which need more than
+	// 3 GB of memory each, do not run at the same time.
+	blocks := sourceBlocks(ts.TestCases)
+	size := func(b [2]int) int64 {
+		info, err := os.Stat(filepath.Join(filepath.Dir(tsFile), sourceFile(ts.TestCases[b[0]])))
+		if err != nil {
+			return 0
+		}
+		return info.Size()
+	}
+	slices.SortStableFunc(blocks, func(a, b [2]int) int { return cmp.Compare(size(a), size(b)) })
+	results := make([]surveySetResult, len(blocks))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	first, last := 0, len(blocks)-1
+	for worker := range slowSetWorkers {
+		wg.Go(func() {
+			for {
+				mu.Lock()
+				if first > last {
+					mu.Unlock()
+					return
+				}
+				i := first
+				if worker == 0 {
+					i = last
+					last--
+				} else {
+					first++
+				}
+				mu.Unlock()
+				results[i] = runSurveyCases(testBinary, tsFile, ts, blocks[i][0], blocks[i][1], slowSetEnv...)
+			}
+		})
+	}
+	wg.Wait()
+	for _, r := range results {
+		stats.add(r)
+	}
+	return stats, nil
+}
+
+// sourceFile returns the source document that the test case names itself, or "".
+func sourceFile(tc w3cTestCase) string {
+	if len(tc.Environment.Sources) == 0 {
+		return ""
+	}
+	return tc.Environment.Sources[0].File
+}
+
+// sourceBlocks divides test cases into blocks of consecutive cases with the
+// same source document. A block goes from its first (inclusive) to its second
+// index (exclusive).
+func sourceBlocks(cases []w3cTestCase) [][2]int {
+	var blocks [][2]int
+	for i, tc := range cases {
+		if i == 0 || sourceFile(tc) != sourceFile(cases[i-1]) {
+			blocks = append(blocks, [2]int{i, i})
+		}
+		blocks[len(blocks)-1][1] = i + 1
+	}
+	return blocks
+}
+
+// add adds the numbers of another part of the same test set.
+func (r *surveySetResult) add(other surveySetResult) {
+	r.Total += other.Total
+	r.Pass += other.Pass
+	r.Fail += other.Fail
+	r.Panic += other.Panic
+	r.Skip += other.Skip
+	r.NA += other.NA
+	for k, n := range other.Errors {
+		r.Errors[k] += n
+	}
+	for k, n := range other.NAReasons {
+		r.NAReasons[k] += n
+	}
+	r.Passed = append(r.Passed, other.Passed...)
+	r.Slowest = max(r.Slowest, other.Slowest)
+}
+
+// runSurveyCases runs the test cases from (inclusive) to (exclusive) of the
+// test set ts in a subprocess of testBinary with additional environment
+// variables.
+func runSurveyCases(testBinary, tsFile string, ts w3cTestSet, from, to int, env ...string) surveySetResult {
+	cases := ts.TestCases[from:to]
+
+	// Subprocess timeout: scale with the number of test cases. We allow
+	// ~1s/test plus 30s headroom, capped at 15 minutes so a single
+	// pathological set can't stall the survey. The tests of a block of
+	// w3cSlowSet can take several seconds each.
+	secs := len(cases) + 30
+	if len(cases) < len(ts.TestCases) {
+		secs = 10*len(cases) + 30
+	}
+	secs = min(secs, 900)
 
 	cmd := exec.Command(testBinary, "-test.v", "-test.run", "TestW3CSurveyOneSet",
 		"-test.timeout", fmt.Sprintf("%ds", secs))
 	// A fixed zone keeps tests that serialise the current date and time from
 	// passing on one machine and failing on another.
-	cmd.Env = append(os.Environ(), "W3C_SURVEY_SET_FILE="+tsFile, "TZ=UTC")
+	cmd.Env = append(os.Environ(), "W3C_SURVEY_SET_FILE="+tsFile, fmt.Sprintf("W3C_SURVEY_CASES=%d-%d", from, to), "TZ=UTC")
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Dir = "."
 	output, _ := cmd.CombinedOutput()
 
@@ -209,24 +324,23 @@ func runSurveySet(testBinary, tsFile string) (surveySetStats, error) {
 		if jsonData, ok := strings.CutPrefix(line, "SURVEY_RESULT:"); ok {
 			var result surveySetResult
 			if err := json.Unmarshal([]byte(jsonData), &result); err == nil {
-				stats.surveySetResult = result
-				return stats, nil
+				return result
 			}
 		}
 	}
 
 	// No result: the subprocess crashed or timed out. Count the applicable
 	// tests as panics.
-	stats.Total = len(ts.TestCases)
-	for _, tc := range ts.TestCases {
+	result := surveySetResult{Total: len(cases), Errors: map[string]int{}, NAReasons: map[string]int{}}
+	for _, tc := range cases {
 		if reason := w3cNotApplicable(ts.Dependencies, tc.Dependencies); reason != "" {
-			stats.NA++
-			stats.NAReasons[reason]++
+			result.NA++
+			result.NAReasons[reason]++
 		}
 	}
-	stats.Panic = stats.Total - stats.NA
-	stats.Errors["process crash/timeout"] = stats.Panic
-	return stats, nil
+	result.Panic = result.Total - result.NA
+	result.Errors["process crash/timeout"] = result.Panic
+	return result
 }
 
 func printSurveyReport(allStats []surveySetStats) {
@@ -473,7 +587,22 @@ func TestW3CSurveyOneSet(t *testing.T) {
 	// failing case appends ":message" with its error on a single line.
 	detail := os.Getenv("W3C_SURVEY_DETAIL") != ""
 
-	for _, tc := range ts.TestCases {
+	// W3C_SURVEY_CASES=from-to selects a part of the test cases.
+	cases := ts.TestCases
+	if s := os.Getenv("W3C_SURVEY_CASES"); s != "" {
+		var from, to int
+		if _, err := fmt.Sscanf(s, "%d-%d", &from, &to); err != nil || from < 0 || from > to || to > len(cases) {
+			t.Fatalf("invalid W3C_SURVEY_CASES=%s", s)
+		}
+		cases = cases[from:to]
+	}
+
+	timeout := surveyCaseTimeout
+	if strings.HasSuffix(filepath.ToSlash(testSetDir), "/"+w3cSlowSet) {
+		timeout = slowSetCaseTimeout
+	}
+
+	for _, tc := range cases {
 		result.Total++
 		if reason := w3cNotApplicable(ts.Dependencies, tc.Dependencies); reason != "" {
 			result.NA++
@@ -483,7 +612,9 @@ func TestW3CSurveyOneSet(t *testing.T) {
 			}
 			continue
 		}
-		res := runSurveyTestCaseWithTimeout(tc, envMap, testSetDir, 5*time.Second)
+		start := time.Now()
+		res := runSurveyTestCaseWithTimeout(tc, envMap, testSetDir, timeout)
+		result.Slowest = max(result.Slowest, time.Since(start).Seconds())
 		if detail {
 			if res.Error == "" {
 				fmt.Printf("DETAIL:%s:%s\n", res.Status, tc.Name)
