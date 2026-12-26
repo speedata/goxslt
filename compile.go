@@ -836,7 +836,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 	case "apply-templates":
 		sel := attrValue(elt, "select")
 		mode := attrValue(elt, "mode")
-		sorts, err := extractSorts(elt)
+		sorts, err := extractSorts(elt, expandText, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -881,7 +881,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		if sel == "" {
 			return nil, fmt.Errorf("XSLT: xsl:for-each missing select attribute (line %d)", elt.Line)
 		}
-		sorts, err := extractSorts(elt)
+		sorts, err := extractSorts(elt, expandText, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -1074,7 +1074,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 				return nil, fmt.Errorf("XSLT: xsl:for-each-group group-ending-with (line %d): %w", elt.Line, patErr)
 			}
 		}
-		sorts, err := extractSorts(elt)
+		sorts, err := extractSorts(elt, expandText, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -1099,7 +1099,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 
 	case "perform-sort":
 		sel := attrValue(elt, "select")
-		sorts, err := extractSorts(elt)
+		sorts, err := extractSorts(elt, expandText, namespaces)
 		if err != nil {
 			return nil, err
 		}
@@ -1789,7 +1789,7 @@ func appendTextPart(parts []AVTPart, text string) []AVTPart {
 
 // extractSorts extracts xsl:sort children from the element and returns SortKeys.
 // The xsl:sort children are consumed and will be skipped by compileChildren.
-func extractSorts(elt *goxml.Element) ([]SortKey, error) {
+func extractSorts(elt *goxml.Element, expandText bool, namespaces map[string]string) ([]SortKey, error) {
 	var sorts []SortKey
 	for _, child := range elt.Children() {
 		childElt, ok := child.(*goxml.Element)
@@ -1800,8 +1800,19 @@ func extractSorts(elt *goxml.Element) ([]SortKey, error) {
 		if childNS != xslNS || childElt.Name != "sort" {
 			continue
 		}
+		sortExpandText := expandText
+		if et := attrValue(childElt, "expand-text"); et != "" {
+			sortExpandText = isYes(et)
+		}
+		children, err := compileChildren(childElt, sortExpandText, namespaces)
+		if err != nil {
+			return nil, err
+		}
 		sel := attrValue(childElt, "select")
-		if sel == "" {
+		if sel != "" && len(children) > 0 {
+			return nil, fmt.Errorf("XTSE1015: xsl:sort must not have both a select attribute and content (line %d)", childElt.Line)
+		}
+		if sel == "" && len(children) == 0 {
 			sel = "."
 		}
 		orderStr := attrValue(childElt, "order")
@@ -1833,7 +1844,7 @@ func extractSorts(elt *goxml.Element) ([]SortKey, error) {
 		stable := attrValue(childElt, "stable")
 		collation := attrValue(childElt, "collation")
 		sorts = append(sorts, SortKey{
-			Select: sel, Order: orderAVT, DataType: dataTypeAVT,
+			Select: sel, Children: children, Order: orderAVT, DataType: dataTypeAVT,
 			DataTypeExplicit: dataTypeExplicit,
 			Lang:             lang, CaseOrder: caseOrderAVT, Stable: stable, Collation: collation,
 		})

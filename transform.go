@@ -2271,6 +2271,23 @@ func (tc *TransformContext) sortItems(items goxpath.Sequence, sorts []SortKey) (
 	return sorted, nil
 }
 
+// sortKeyValue evaluates the select attribute or the content of an xsl:sort
+// for the current item.
+func (tc *TransformContext) sortKeyValue(sk *SortKey) (goxpath.Sequence, error) {
+	if sk.Select == "" {
+		value, err := tc.evalSequence(sk.Children)
+		if err != nil {
+			return nil, fmt.Errorf("xsl:sort: %w", err)
+		}
+		return value, nil
+	}
+	value, err := tc.evalXPath(sk.Select)
+	if err != nil {
+		return nil, fmt.Errorf("xsl:sort select='%s': %w", sk.Select, err)
+	}
+	return value, nil
+}
+
 // sortOrder returns the indices of the items in sorted order. If prepare is
 // not nil, it is called before each evaluation of a sort key, with the index of
 // the item, and can change the XPath context.
@@ -2278,7 +2295,7 @@ func (tc *TransformContext) sortOrder(items goxpath.Sequence, sorts []SortKey, p
 
 	// Resolve AVT values for sort keys (order, data-type, case-order).
 	type resolvedSort struct {
-		Select      string
+		Key         *SortKey
 		Order       string
 		DataType    string
 		CaseOrder   string
@@ -2304,7 +2321,7 @@ func (tc *TransformContext) sortOrder(items goxpath.Sequence, sorts []SortKey, p
 			return nil, err
 		}
 		resolved[j] = resolvedSort{
-			Select: sk.Select, Order: order, DataType: dataType,
+			Key: &sorts[j], Order: order, DataType: dataType,
 			CaseOrder: caseOrder, AutoNumeric: !sk.DataTypeExplicit,
 			Coll: coll,
 		}
@@ -2338,11 +2355,11 @@ func (tc *TransformContext) sortOrder(items goxpath.Sequence, sorts []SortKey, p
 			if prepare != nil {
 				prepare(i)
 			}
-			result, err := tc.evalXPath(rs.Select)
+			result, err := tc.sortKeyValue(rs.Key)
 			if err != nil {
 				tc.CurrentNode, tc.CurrentItem = prevNode, prevItem
 				tc.XPath.Ctx = origXPCtx
-				return nil, fmt.Errorf("xsl:sort select='%s': %w", rs.Select, err)
+				return nil, err
 			}
 			// Detect numeric values: if data-type is explicitly "number" or if
 			// it was not set and the result is a numeric type, use numeric sorting.
