@@ -379,6 +379,7 @@ attr/select/select-1704
 attr/select/select-1705
 attr/select/select-1801
 attr/select/select-1802
+attr/select/select-1803
 attr/select/select-1804
 attr/select/select-1901
 attr/select/select-2001
@@ -1187,6 +1188,10 @@ expr/axes/axes-195
 expr/axes/axes-196
 expr/axes/axes-198
 expr/axes/axes-199
+expr/castable/castable-001
+expr/castable/castable-002
+expr/castable/castable-003
+expr/castable/castable-004
 expr/data-manipulation/data-manipulation-001
 expr/data-manipulation/data-manipulation-002
 expr/data-manipulation/data-manipulation-003
@@ -2356,7 +2361,11 @@ insn/choose/choose-1902
 insn/choose/choose-1903
 insn/choose/choose-1904
 insn/choose/choose-1905
+insn/construct-node/construct-node-001
+insn/construct-node/construct-node-002
 insn/construct-node/construct-node-003
+insn/construct-node/construct-node-004
+insn/construct-node/construct-node-005
 insn/construct-node/construct-node-006
 insn/construct-node/construct-node-008
 insn/construct-node/construct-node-009
@@ -5269,3 +5278,4 @@ type/type/type-0164
 type/type/type-0167
 type/type/type-0202
 type/type/type-0203
+type/type/type-0401
