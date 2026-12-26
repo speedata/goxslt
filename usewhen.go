@@ -188,7 +188,7 @@ func (cc *compileContext) evalStaticAVT(elt *goxml.Element, s string) (string, e
 		if err != nil {
 			return "", err
 		}
-		sb.WriteString(seq.StringvalueJoin(" "))
+		sb.WriteString(joinSimpleContent(seq, " "))
 	}
 	return sb.String(), nil
 }

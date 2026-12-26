@@ -1392,7 +1392,7 @@ func (instr *XSLMessage) Execute(ctx *TransformContext) error {
 			}
 			return fmt.Errorf("xsl:message select='%s': %w", instr.Select, err)
 		}
-		text = result.StringvalueJoin(" ")
+		text = joinSimpleContent(result, " ")
 	} else if len(instr.Children) > 0 {
 		// The message is a document node with this content.
 		doc, err := ctx.variableContent(instr.Children, true)
@@ -1901,8 +1901,8 @@ func (tc *TransformContext) evalAVT(avt AVT) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("AVT expression {%s}: %w", part.Expr, err)
 			}
-			// XSLT spec: sequence items in AVTs are space-separated.
-			sb.WriteString(result.StringvalueJoin(" "))
+			// Simple content with a space as separator (§5.6.1).
+			sb.WriteString(joinSimpleContent(result, " "))
 		} else {
 			sb.WriteString(part.Text)
 		}
