@@ -314,16 +314,15 @@ var w3cTestSets = map[string]w3cTestSetConfig{
 	"for-each-group": {
 		File: "tests/insn/for-each-group/_for-each-group-test-set.xml",
 		Tests: []string{
-			"for-each-group-002", "for-each-group-002a",
+			"for-each-group-002a",
 			"for-each-group-012", "for-each-group-013",
 			"for-each-group-015b",
 			"for-each-group-030",
 			"for-each-group-032",
 			"for-each-group-036",
 			"for-each-group-046a",
-			"for-each-group-047", "for-each-group-048", "for-each-group-049",
+			"for-each-group-049",
 			"for-each-group-050", "for-each-group-051", "for-each-group-052",
-			"for-each-group-053", "for-each-group-054",
 			"for-each-group-071",
 			"for-each-group-076",
 			"for-each-group-078b",

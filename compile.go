@@ -153,7 +153,10 @@ func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*
 
 	// Preparing the module removes elements. The document belongs to the
 	// caller, and document('') returns it unchanged.
-	prepared := copyNode(xsltDoc).(*goxml.XMLDocument)
+	prepared, err := expandSimplified(copyNode(xsltDoc).(*goxml.XMLDocument))
+	if err != nil {
+		return nil, err
+	}
 	if err := cc.prepareModule(prepared); err != nil {
 		return nil, err
 	}
@@ -373,13 +376,9 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 		return fmt.Errorf("XSLT: %w", err)
 	}
 
-	// Verify root is xsl:stylesheet or xsl:transform
-	rootNS := root.Namespaces[root.Prefix]
-	if rootNS != xslNS {
-		return fmt.Errorf("XSLT: root element is not xsl:stylesheet (namespace: %s)", rootNS)
-	}
+	// The root is an XSLT element, see expandSimplified.
 	if root.Name != "stylesheet" && root.Name != "transform" && root.Name != "package" {
-		return fmt.Errorf("XSLT: root element is %s, expected stylesheet or transform", root.Name)
+		return fmt.Errorf("XSLT: root element is xsl:%s, expected xsl:stylesheet or xsl:transform", root.Name)
 	}
 
 	cc.modules = append(cc.modules, root)

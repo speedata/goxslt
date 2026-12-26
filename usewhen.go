@@ -38,7 +38,7 @@ type staticVar struct {
 // cc.moduleURI and the modules it imports and includes. It changes doc.
 func (cc *compileContext) prepareModule(doc *goxml.XMLDocument) error {
 	root, err := doc.Root()
-	if err != nil || root.Namespaces[root.Prefix] != xslNS {
+	if err != nil {
 		return nil // reported by compileStylesheet
 	}
 	include, err := cc.prepareAttributes(root)
@@ -255,8 +255,11 @@ func (cc *compileContext) loadModule(elt *goxml.Element) error {
 	defer delete(cc.visited, path)
 
 	doc, err := parseXMLFile(path)
+	if err == nil {
+		doc, err = expandSimplified(doc)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("XSLT: xsl:%s href=%q: %w", elt.Name, href, err)
 	}
 	cc.loaded[elt] = &module{doc: doc, path: path, uri: uri}
 
