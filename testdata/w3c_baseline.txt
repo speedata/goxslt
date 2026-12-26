@@ -104,6 +104,7 @@ attr/avt/avt-1101
 attr/avt/avt-1201
 attr/avt/avt-1202
 attr/avt/avt-1204
+attr/avt/avt-1205
 attr/avt/avt-1206
 attr/avt/avt-1301
 attr/avt/avt-1302
@@ -169,6 +170,7 @@ attr/expand-text/cvt-039a
 attr/expand-text/cvt-040a
 attr/expand-text/cvt-040b
 attr/expand-text/cvt-040c
+attr/expand-text/cvt-041
 attr/expand-text/cvt-042
 attr/expand-text/cvt-045
 attr/expand-text/cvt-046
@@ -5109,6 +5111,7 @@ misc/whitespace/whitespace-026
 misc/whitespace/whitespace-027
 type/arrays/arrays-301
 type/arrays/arrays-302
+type/arrays/arrays-303
 type/arrays/arrays-304
 type/arrays/arrays-305
 type/arrays/square-array-001
