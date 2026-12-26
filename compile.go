@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/speedata/goxml"
+	"github.com/speedata/goxpath"
 )
 
 const xslNS = "http://www.w3.org/1999/XSL/Transform"
@@ -84,14 +85,26 @@ func addTemplateRule(mode *Mode, r allModeRule) {
 type compileContext struct {
 	ss           *Stylesheet
 	seq          int
-	precedence   int              // current import precedence level
-	visited      map[string]bool  // modules on the current import/include chain → cycle detection
-	moduleURI    string           // base URI of the current module, "" if unknown
-	expandText   bool             // current expand-text setting (XSLT 3.0 TVT)
-	allModeRules []allModeRule    // templates with mode="#all"
-	attrSetRefs  []attrSetRef     // use-attribute-sets references, checked at the end
-	modules      []*goxml.Element // root elements of the modules, for checkCallParams
-	importsFrom  int              // lowest precedence that a module imported by the current one can have
+	precedence   int // current import precedence level
+	opts         CompileOptions
+	static       map[string]staticVar       // static variables and parameters declared so far
+	loaded       map[*goxml.Element]*module // modules by their xsl:import or xsl:include
+	levels       []int                      // stylesheet levels of the module being prepared, see declareStatic
+	lastLevel    int                        // last level given to an imported module
+	visited      map[string]bool            // modules on the current import/include chain → cycle detection
+	moduleURI    string                     // base URI of the current module, "" if unknown
+	expandText   bool                       // current expand-text setting (XSLT 3.0 TVT)
+	allModeRules []allModeRule              // templates with mode="#all"
+	attrSetRefs  []attrSetRef               // use-attribute-sets references, checked at the end
+	modules      []*goxml.Element           // root elements of the modules, for checkCallParams
+	importsFrom  int                        // lowest precedence that a module imported by the current one can have
+}
+
+// CompileOptions configures the compilation of a stylesheet.
+type CompileOptions struct {
+	// StaticParameters are the values of the static parameters (xsl:param with
+	// static="yes") by name. Names that no static parameter has are ignored.
+	StaticParameters map[string]goxpath.Sequence
 }
 
 // Compile parses an XSLT stylesheet (already parsed as a goxml document) and
@@ -99,6 +112,17 @@ type compileContext struct {
 // Import/include directives cannot be resolved without a file path; use
 // CompileFile for stylesheets that use xsl:import or xsl:include.
 func Compile(xsltDoc *goxml.XMLDocument) (*Stylesheet, error) {
+	return CompileWithOptions(xsltDoc, CompileOptions{})
+}
+
+// CompileWithOptions is like Compile with configurable options.
+func CompileWithOptions(xsltDoc *goxml.XMLDocument, opts CompileOptions) (*Stylesheet, error) {
+	return compile(xsltDoc, "", opts)
+}
+
+// compile compiles the main module xsltDoc from the file absPath, which is ""
+// if it is unknown.
+func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*Stylesheet, error) {
 	ss := &Stylesheet{
 		DefaultMode:    NewMode("", &TextOnlyCopyRuleSet{}),
 		Modes:          make(map[string]*Mode),
@@ -106,6 +130,7 @@ func Compile(xsltDoc *goxml.XMLDocument) (*Stylesheet, error) {
 		NamedTemplates: make(map[string]*TemplateBody),
 		Functions:      make(map[string]*FunctionDef),
 		Namespaces:     make(map[string]string),
+		staticParams:   opts.StaticParameters,
 	}
 	ss.Modes[""] = ss.DefaultMode
 
@@ -113,10 +138,24 @@ func Compile(xsltDoc *goxml.XMLDocument) (*Stylesheet, error) {
 		ss:          ss,
 		precedence:  1,
 		importsFrom: 1,
+		opts:        opts,
+		static:      make(map[string]staticVar),
+		loaded:      make(map[*goxml.Element]*module),
+		levels:      []int{0},
 		visited:     make(map[string]bool),
 	}
+	if absPath != "" {
+		cc.visited[absPath] = true
+		cc.moduleURI = fileURI(absPath)
+	}
 
-	if err := cc.compileStylesheet(xsltDoc); err != nil {
+	// Preparing the module removes elements. The document belongs to the
+	// caller, and document('') returns it unchanged.
+	prepared := copyNode(xsltDoc).(*goxml.XMLDocument)
+	if err := cc.prepareModule(prepared); err != nil {
+		return nil, err
+	}
+	if err := cc.compileStylesheet(prepared); err != nil {
 		return nil, err
 	}
 
@@ -272,6 +311,11 @@ func exprReferencesVar(expr, name string) bool {
 // CompileFile compiles an XSLT stylesheet from a file path, enabling
 // xsl:import and xsl:include resolution via relative href attributes.
 func CompileFile(xsltPath string) (*Stylesheet, error) {
+	return CompileFileWithOptions(xsltPath, CompileOptions{})
+}
+
+// CompileFileWithOptions is like CompileFile with configurable options.
+func CompileFileWithOptions(xsltPath string, opts CompileOptions) (*Stylesheet, error) {
 	absPath, err := filepath.Abs(xsltPath)
 	if err != nil {
 		return nil, fmt.Errorf("XSLT: cannot resolve path %q: %w", xsltPath, err)
@@ -282,40 +326,12 @@ func CompileFile(xsltPath string) (*Stylesheet, error) {
 		return nil, err
 	}
 
-	ss := &Stylesheet{
-		DefaultMode:    NewMode("", &TextOnlyCopyRuleSet{}),
-		Modes:          make(map[string]*Mode),
-		Output:         OutputProperties{Method: "xml"},
-		NamedTemplates: make(map[string]*TemplateBody),
-		Functions:      make(map[string]*FunctionDef),
-		Namespaces:     make(map[string]string),
-	}
-	ss.Modes[""] = ss.DefaultMode
-
-	cc := &compileContext{
-		ss:          ss,
-		precedence:  1,
-		importsFrom: 1,
-		visited:     map[string]bool{absPath: true},
-		moduleURI:   fileURI(absPath),
-	}
-
-	if err := cc.compileStylesheet(xsltDoc); err != nil {
+	ss, err := compile(xsltDoc, absPath, opts)
+	if err != nil {
 		return nil, err
 	}
-
-	ss.UndeclaredMode = NewMode("", &TextOnlyCopyRuleSet{})
-	cc.addAllModeRules(ss.UndeclaredMode)
-	if err := cc.finishAttributeSets(); err != nil {
-		return nil, err
-	}
-	if err := cc.checkCallParams(); err != nil {
-		return nil, err
-	}
-	finalizeStylesheet(ss)
-
 	ss.BasePath = filepath.Dir(absPath)
-	ss.BaseURI = cc.moduleURI
+	ss.BaseURI = fileURI(absPath)
 	ss.StylesheetDoc = xsltDoc
 
 	return ss, nil
@@ -406,18 +422,12 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 
 	children := root.Children()
 
-	// Phase 1: process xsl:import elements (must come before all other top-level elements).
+	// Phase 1: process xsl:import elements. They have a lower precedence than
+	// all other declarations and can be anywhere among them (XSLT 3.0 §3.11).
 	for _, child := range children {
 		elt, ok := child.(*goxml.Element)
-		if !ok {
+		if !ok || elt.Namespaces[elt.Prefix] != xslNS || elt.Name != "import" {
 			continue
-		}
-		eltNS := elt.Namespaces[elt.Prefix]
-		if eltNS != xslNS {
-			break // non-XSL element → imports section is over
-		}
-		if elt.Name != "import" {
-			break // first non-import XSL element → imports section is over
 		}
 		if err := cc.processImport(elt); err != nil {
 			return err
@@ -483,6 +493,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			}
 			cc.ss.GlobalParams = append(cc.ss.GlobalParams, p)
 			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt)})
+			cc.markStatic(elt, &cc.ss.GlobalDecls[len(cc.ss.GlobalDecls)-1])
 		case "variable":
 			v, err := compileVariable(elt)
 			if err != nil {
@@ -494,6 +505,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			}
 			cc.ss.GlobalVars = append(cc.ss.GlobalVars, *v)
 			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt)})
+			cc.markStatic(elt, &cc.ss.GlobalDecls[len(cc.ss.GlobalDecls)-1])
 		case "key":
 			name := attrValue(elt, "name")
 			if name == "" {
@@ -580,26 +592,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 // processImport handles an xsl:import element. The imported stylesheet gets
 // a lower precedence than the importing one.
 func (cc *compileContext) processImport(elt *goxml.Element) error {
-	href := attrValue(elt, "href")
-	if href == "" {
-		return fmt.Errorf("XSLT: xsl:import missing href attribute (line %d)", elt.Line)
-	}
-
-	absPath, uri, err := cc.resolveHref(elt, href)
-	if err != nil {
-		return err
-	}
-
-	if cc.visited[absPath] {
-		return fmt.Errorf("XSLT: circular import/include detected: %s", absPath)
-	}
-	cc.visited[absPath] = true
-	defer delete(cc.visited, absPath)
-
-	doc, err := parseXMLFile(absPath)
-	if err != nil {
-		return err
-	}
+	href, mod := attrValue(elt, "href"), cc.loaded[elt]
 
 	// Save current state.
 	savedModuleURI := cc.moduleURI
@@ -607,8 +600,8 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 	// Imported stylesheet gets the current (lower) precedence.
 	savedImportsFrom := cc.importsFrom
 	cc.importsFrom = cc.precedence
-	cc.moduleURI = uri
-	if err := cc.compileStylesheet(doc); err != nil {
+	cc.moduleURI = mod.uri
+	if err := cc.compileStylesheet(mod.doc); err != nil {
 		return fmt.Errorf("XSLT: in imported %s: %w", href, err)
 	}
 
@@ -623,31 +616,12 @@ func (cc *compileContext) processImport(elt *goxml.Element) error {
 // processInclude handles an xsl:include element. The included stylesheet gets
 // the same precedence as the including one.
 func (cc *compileContext) processInclude(elt *goxml.Element) error {
-	href := attrValue(elt, "href")
-	if href == "" {
-		return fmt.Errorf("XSLT: xsl:include missing href attribute (line %d)", elt.Line)
-	}
-
-	absPath, uri, err := cc.resolveHref(elt, href)
-	if err != nil {
-		return err
-	}
-
-	if cc.visited[absPath] {
-		return fmt.Errorf("XSLT: circular import/include detected: %s", absPath)
-	}
-	cc.visited[absPath] = true
-	defer delete(cc.visited, absPath)
-
-	doc, err := parseXMLFile(absPath)
-	if err != nil {
-		return err
-	}
+	href, mod := attrValue(elt, "href"), cc.loaded[elt]
 
 	// Save and restore the module URI; precedence stays the same.
 	savedModuleURI := cc.moduleURI
-	cc.moduleURI = uri
-	if err := cc.compileStylesheet(doc); err != nil {
+	cc.moduleURI = mod.uri
+	if err := cc.compileStylesheet(mod.doc); err != nil {
 		return fmt.Errorf("XSLT: in included %s: %w", href, err)
 	}
 	cc.moduleURI = savedModuleURI
@@ -678,18 +652,19 @@ type Stylesheet struct {
 	UndeclaredMode   *Mode // templates with mode="#all", for modes no template or xsl:mode names
 	Output           OutputProperties
 	NamedTemplates   map[string]*TemplateBody
-	Functions        map[string]*FunctionDef  // key = "namespace localname"
-	Keys             []KeyDefinition          // xsl:key declarations
-	Namespaces       map[string]string        // prefix → URI from root element
-	ResultNamespaces map[string]string        // prefix → URI to propagate to output elements
-	GlobalParams     []TemplateParam          // top-level xsl:param declarations
-	GlobalVars       []XSLVariable            // top-level xsl:variable declarations
-	GlobalDecls      []GlobalDecl             // params and variables in declaration order
-	BasePath         string                   // directory of the main module, "" if unknown
-	BaseURI          string                   // static base URI of the main module, "" if unknown
-	StylesheetDoc    *goxml.XMLDocument       // parsed stylesheet document (for document(''))
-	AttributeSets    map[string]*AttributeSet // xsl:attribute-set declarations by expanded name
-	SpaceRules       []spaceRule              // xsl:strip-space and xsl:preserve-space in declaration order
+	Functions        map[string]*FunctionDef     // key = "namespace localname"
+	Keys             []KeyDefinition             // xsl:key declarations
+	Namespaces       map[string]string           // prefix → URI from root element
+	ResultNamespaces map[string]string           // prefix → URI to propagate to output elements
+	GlobalParams     []TemplateParam             // top-level xsl:param declarations
+	GlobalVars       []XSLVariable               // top-level xsl:variable declarations
+	GlobalDecls      []GlobalDecl                // params and variables in declaration order
+	BasePath         string                      // directory of the main module, "" if unknown
+	BaseURI          string                      // static base URI of the main module, "" if unknown
+	StylesheetDoc    *goxml.XMLDocument          // parsed stylesheet document (for document(''))
+	staticParams     map[string]goxpath.Sequence // CompileOptions.StaticParameters
+	AttributeSets    map[string]*AttributeSet    // xsl:attribute-set declarations by expanded name
+	SpaceRules       []spaceRule                 // xsl:strip-space and xsl:preserve-space in declaration order
 }
 
 // GlobalDecl represents a top-level parameter or variable in declaration order.
@@ -698,6 +673,8 @@ type GlobalDecl struct {
 	Param   *TemplateParam
 	Var     *XSLVariable
 	BaseURI string // static base URI of the declaration
+	Static  bool   // static="yes": Value has been computed during compilation
+	Value   goxpath.Sequence
 }
 
 func (cc *compileContext) compileTemplate(elt *goxml.Element) error {

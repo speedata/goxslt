@@ -57,7 +57,7 @@ func main() {
 		params[key] = goxpath.Sequence{value}
 	}
 
-	ss, err := goxslt.CompileFile(xslPath)
+	ss, err := goxslt.CompileFileWithOptions(xslPath, goxslt.CompileOptions{StaticParameters: params})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error compiling stylesheet: %v\n", err)
 		os.Exit(1)

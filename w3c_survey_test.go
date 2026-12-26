@@ -568,7 +568,20 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 		return surveyResult{Status: "SKIP", Error: "no stylesheet"}
 	}
 
-	ss, err := CompileFile(xsltPath)
+	// Static parameters are needed for the compilation.
+	var params map[string]goxpath.Sequence
+	if len(tc.Test.Params) > 0 {
+		params = make(map[string]goxpath.Sequence)
+		for _, p := range tc.Test.Params {
+			np := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
+			seq, evalErr := np.Evaluate(p.Select)
+			if evalErr != nil {
+				return surveyResult{Status: "FAIL", Error: "param eval: " + evalErr.Error()}
+			}
+			params[p.Name] = seq
+		}
+	}
+	ss, err := CompileFileWithOptions(xsltPath, CompileOptions{StaticParameters: params})
 	if err != nil {
 		if acceptError {
 			return surveyResult{Status: "PASS"}
@@ -576,20 +589,9 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 		return surveyResult{Status: "FAIL", Error: "compile: " + err.Error()}
 	}
 
-	opts := TransformOptions{}
+	opts := TransformOptions{Parameters: params}
 	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc, hasSource, ss); err != nil {
 		return surveyResult{Status: "FAIL", Error: "initial-mode: " + err.Error()}
-	}
-	if len(tc.Test.Params) > 0 {
-		opts.Parameters = make(map[string]goxpath.Sequence)
-		for _, p := range tc.Test.Params {
-			np := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
-			seq, evalErr := np.Evaluate(p.Select)
-			if evalErr != nil {
-				return surveyResult{Status: "FAIL", Error: "param eval: " + evalErr.Error()}
-			}
-			opts.Parameters[p.Name] = seq
-		}
 	}
 
 	resultDoc, err := TransformWithOptions(ss, sourceDoc, opts)

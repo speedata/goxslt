@@ -1078,7 +1078,21 @@ func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironm
 	}
 
 	// Compile stylesheet.
-	ss, err := CompileFile(xsltPath)
+	// Static parameters are needed for the compilation.
+	var params map[string]goxpath.Sequence
+	if len(tc.Test.Params) > 0 {
+		params = make(map[string]goxpath.Sequence)
+		for _, p := range tc.Test.Params {
+			// Evaluate the select expression to get a proper XPath value.
+			np := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
+			seq, evalErr := np.Evaluate(p.Select)
+			if evalErr != nil {
+				t.Fatalf("evaluating param %s select=%q: %v", p.Name, p.Select, evalErr)
+			}
+			params[p.Name] = seq
+		}
+	}
+	ss, err := CompileFileWithOptions(xsltPath, CompileOptions{StaticParameters: params})
 	if err != nil {
 		if acceptError {
 			return
@@ -1087,21 +1101,9 @@ func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironm
 	}
 
 	// Build transform options with parameters.
-	opts := TransformOptions{}
+	opts := TransformOptions{Parameters: params}
 	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc, hasSource, ss); err != nil {
 		t.Fatal(err)
-	}
-	if len(tc.Test.Params) > 0 {
-		opts.Parameters = make(map[string]goxpath.Sequence)
-		for _, p := range tc.Test.Params {
-			// Evaluate the select expression to get a proper XPath value.
-			np := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
-			seq, evalErr := np.Evaluate(p.Select)
-			if evalErr != nil {
-				t.Fatalf("evaluating param %s select=%q: %v", p.Name, p.Select, evalErr)
-			}
-			opts.Parameters[p.Name] = seq
-		}
 	}
 
 	// Transform.

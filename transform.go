@@ -122,6 +122,9 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
+			if prefix, local, ok := strings.Cut(name, ":"); ok && ctx.Namespaces[prefix] == xslNS {
+				name = "xsl:" + local
+			}
 			switch name {
 			case "xsl:version":
 				return goxpath.Sequence{"3.0"}, nil
@@ -178,9 +181,11 @@ func init() {
 				return goxpath.Sequence{false}, nil
 			}
 			switch local {
-			case "apply-templates", "attribute", "call-template", "choose",
+			case "apply-imports", "apply-templates", "attribute", "attribute-set",
+				"break", "call-template", "choose",
 				"copy", "copy-of", "element", "fallback", "for-each",
-				"for-each-group", "if", "message", "namespace",
+				"for-each-group", "if", "iterate", "message", "namespace",
+				"next-iteration", "next-match", "on-completion", "perform-sort",
 				"number", "otherwise", "param", "processing-instruction",
 				"result-document", "sequence", "sort", "template", "text",
 				"value-of", "variable", "when", "with-param",
@@ -189,7 +194,7 @@ func init() {
 				"key", "mode", "output", "source-document", "strip-space",
 				"preserve-space", "stylesheet", "transform", "try", "catch",
 				"fork", "where-populated", "on-empty", "on-non-empty", "map",
-				"map-entry", "array":
+				"map-entry":
 				return goxpath.Sequence{true}, nil
 			default:
 				return goxpath.Sequence{false}, nil
@@ -737,6 +742,15 @@ func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.X
 
 // evalGlobalDecl binds a global parameter or variable.
 func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl, opts TransformOptions) error {
+	if decl.Static {
+		if decl.IsParam {
+			if err := tc.Stylesheet.checkStaticParam(decl.Param.Name, opts); err != nil {
+				return err
+			}
+		}
+		tc.XPath.SetVariable(declName(decl), decl.Value)
+		return nil
+	}
 	if !decl.IsParam {
 		return decl.Var.Execute(tc)
 	}
