@@ -429,66 +429,78 @@ func (m *Mode) searchChain(node goxml.XMLNode, ctx *MatchContext, bestRule *Rule
 // GetNextRule returns the rule for xsl:next-match: the best matching rule that
 // comes after currentRule in the order of precedence, priority and declaration.
 func (m *Mode) GetNextRule(node goxml.XMLNode, ctx *MatchContext, currentRule *Rule) (*Rule, error) {
-	if !m.rankComputed {
-		m.ComputeRankings()
-	}
-	return m.bestRule(node, ctx, func(r *Rule) bool {
+	return m.bestRule(node, ctx, comesAfter(currentRule)), nil
+}
+
+// comesAfter selects the rules for xsl:next-match, see GetNextRule.
+func comesAfter(currentRule *Rule) func(*Rule) bool {
+	return func(r *Rule) bool {
 		cmp := r.compareRank(currentRule)
 		return cmp < 0 || cmp == 0 && r.Sequence < currentRule.Sequence
-	}), nil
+	}
 }
 
-// getImportedRule returns the rule for xsl:apply-imports: the best matching
-// rule from the modules that the module of currentRule imports.
-func (m *Mode) getImportedRule(node goxml.XMLNode, ctx *MatchContext, currentRule *Rule) *Rule {
+// importedBy selects the rules for xsl:apply-imports: those from the modules
+// that the module of currentRule imports.
+func importedBy(currentRule *Rule) func(*Rule) bool {
+	return func(r *Rule) bool {
+		return r.Precedence >= currentRule.Template.importsFrom && r.Precedence < currentRule.Precedence
+	}
+}
+
+// bestRule returns the best rule among the eligible ones that match the node,
+// or nil.
+func (m *Mode) bestRule(node goxml.XMLNode, ctx *MatchContext, eligible func(*Rule) bool) *Rule {
+	accept := func(r *Rule) bool { return eligible(r) && r.Matches(node, ctx) }
+	switch n := node.(type) {
+	case *goxml.XMLDocument:
+		return m.bestOf(accept, m.documentChain, m.genericChain)
+	case *goxml.Element:
+		return m.bestOf(accept, m.namedElementChains[n.Name], m.unnamedElementChain, m.genericChain)
+	case *goxml.Attribute:
+		return m.bestOf(accept, m.namedAttributeChains[n.Name], m.unnamedAttributeChain, m.genericChain)
+	case goxml.CharData:
+		return m.bestOf(accept, m.textChain, m.genericChain)
+	case goxml.Comment:
+		return m.bestOf(accept, m.commentChain, m.genericChain)
+	case goxml.ProcInst:
+		return m.bestOf(accept, m.piChain, m.genericChain)
+	}
+	return m.bestOf(accept, m.genericChain)
+}
+
+// bestItemRule returns the best accepted rule for an item that is not a node,
+// or nil. Only patterns for any kind of item can match it.
+func (m *Mode) bestItemRule(accept func(*Rule) bool) *Rule {
+	return m.bestOf(accept, m.genericChain)
+}
+
+// bestOf returns the best accepted rule in the chains, or nil. Of several rules
+// with the same rank, the last one in declaration order wins.
+func (m *Mode) bestOf(accept func(*Rule) bool, chains ...*ruleChain) *Rule {
 	if !m.rankComputed {
 		m.ComputeRankings()
 	}
-	return m.bestRule(node, ctx, func(r *Rule) bool {
-		return r.Precedence >= currentRule.Template.importsFrom && r.Precedence < currentRule.Precedence
-	})
-}
-
-// bestRule returns the best matching rule among the eligible ones, or nil. Of
-// several rules with the same rank, the last one in declaration order wins.
-func (m *Mode) bestRule(node goxml.XMLNode, ctx *MatchContext, eligible func(*Rule) bool) *Rule {
 	var best *Rule
-	search := func(chain *ruleChain) {
+	for _, chain := range chains {
 		if chain == nil {
-			return
+			continue
 		}
 		for r := chain.head; r != nil; r = r.next {
 			if best != nil {
 				cmp := r.compareRank(best)
 				if cmp < 0 {
-					return // the rest of the chain has a lower rank
+					break // the rest of the chain has a lower rank
 				}
 				if cmp == 0 && (r.Sequence < best.Sequence || r.Sequence == best.Sequence && r.Part <= best.Part) {
 					continue
 				}
 			}
-			if eligible(r) && r.Matches(node, ctx) {
+			if accept(r) {
 				best = r
 			}
 		}
 	}
-	switch n := node.(type) {
-	case *goxml.XMLDocument:
-		search(m.documentChain)
-	case *goxml.Element:
-		search(m.namedElementChains[n.Name])
-		search(m.unnamedElementChain)
-	case *goxml.Attribute:
-		search(m.namedAttributeChains[n.Name])
-		search(m.unnamedAttributeChain)
-	case goxml.CharData:
-		search(m.textChain)
-	case goxml.Comment:
-		search(m.commentChain)
-	case goxml.ProcInst:
-		search(m.piChain)
-	}
-	search(m.genericChain)
 	return best
 }
 

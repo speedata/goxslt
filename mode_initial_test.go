@@ -97,7 +97,6 @@ func TestInitialModeErrors(t *testing.T) {
 	}{
 		{"undeclared", TransformOptions{InitialMode: "nope"}, "XTDE0045"},
 		{"with template", TransformOptions{InitialMode: "a", InitialTemplate: "main"}, "cannot be combined"},
-		{"atomic selection", TransformOptions{InitialMode: "a", InitialMatchSelection: goxpath.Sequence{42}}, "only nodes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

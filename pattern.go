@@ -60,6 +60,9 @@ type AnyNodeTest struct {
 }
 
 func (p *AnyNodeTest) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
+	if p.AnyItem {
+		return true
+	}
 	// node() in a match pattern matches element, text, comment, PI — but NOT
 	// attributes, namespace nodes, or the document node.
 	switch node.(type) {
@@ -71,7 +74,24 @@ func (p *AnyNodeTest) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 }
 func (p *AnyNodeTest) Fingerprint() string       { return "" }
 func (p *AnyNodeTest) MatchesNodeKind() NodeKind { return NodeGeneric }
-func (p *AnyNodeTest) DefaultPriority() float64  { return -0.5 }
+func (p *AnyNodeTest) DefaultPriority() float64 {
+	if p.AnyItem {
+		return -1
+	}
+	return -0.5
+}
+
+// isItemPattern reports whether p is the pattern ".", with or without
+// predicates.
+func isItemPattern(p Pattern) bool {
+	switch t := p.(type) {
+	case *AnyNodeTest:
+		return t.AnyItem
+	case *PredicatePattern:
+		return isItemPattern(t.BasePattern)
+	}
+	return false
+}
 
 // --------------------------------------------------------------------------
 // WildcardTest — matches any element or any attribute (match="*")
@@ -208,6 +228,9 @@ func (p *PredicatePattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 		// Handle numeric positional predicates: [N] means position()=N
 		// among siblings that match the base pattern.
 		if pos, err := strconv.Atoi(strings.TrimSpace(p.PredicateExpr)); err == nil {
+			if isItemPattern(p.BasePattern) {
+				return pos == 1 // the item is a sequence of its own
+			}
 			return positionAmongSiblings(node, p.BasePattern, ctx) == pos
 		}
 		if ctx != nil && ctx.XPathEval != nil {
@@ -256,7 +279,12 @@ func positionAmongSiblings(node goxml.XMLNode, base Pattern, ctx *MatchContext) 
 
 func (p *PredicatePattern) Fingerprint() string       { return p.BasePattern.Fingerprint() }
 func (p *PredicatePattern) MatchesNodeKind() NodeKind { return p.BasePattern.MatchesNodeKind() }
-func (p *PredicatePattern) DefaultPriority() float64  { return 0.5 }
+func (p *PredicatePattern) DefaultPriority() float64 {
+	if isItemPattern(p.BasePattern) {
+		return 1
+	}
+	return 0.5
+}
 
 // --------------------------------------------------------------------------
 // UnionPattern — match="a | b"

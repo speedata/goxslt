@@ -329,6 +329,12 @@ func (ctx *TransformContext) evalSimpleContent(children []Instruction, sep strin
 	if err != nil {
 		return "", err
 	}
+	return joinSimpleContent(list.items, sep), nil
+}
+
+// joinSimpleContent builds the string value of a simple content constructor
+// from the items of its sequence, see evalSimpleContent.
+func joinSimpleContent(seq goxpath.Sequence, sep string) string {
 	var items []string
 	inText := false // last item is a text node that may grow
 	var add func(goxpath.Sequence)
@@ -355,8 +361,8 @@ func (ctx *TransformContext) evalSimpleContent(children []Instruction, sep strin
 			}
 		}
 	}
-	add(list.items)
-	return strings.Join(items, sep), nil
+	add(seq)
+	return strings.Join(items, sep)
 }
 
 // TransformOptions configures optional behavior for the transformation.
@@ -372,8 +378,7 @@ type TransformOptions struct {
 	InitialMode string
 
 	// InitialMatchSelection is the sequence the initial apply-templates
-	// processes. Nil means the source document node. Only nodes are
-	// supported.
+	// processes. Nil means the source document node.
 	InitialMatchSelection goxpath.Sequence
 }
 
@@ -604,19 +609,12 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 			}
 			mode = m
 		}
-		nodes := []goxml.XMLNode{sourceDoc}
-		if opts.InitialMatchSelection != nil {
-			nodes = nodes[:0]
-			for _, item := range opts.InitialMatchSelection {
-				n, ok := item.(goxml.XMLNode)
-				if !ok {
-					return nil, fmt.Errorf("initial match selection: only nodes are supported, got %T", item)
-				}
-				nodes = append(nodes, n)
-			}
+		items := opts.InitialMatchSelection
+		if items == nil {
+			items = goxpath.Sequence{sourceDoc}
 		}
 		tc.CurrentMode = mode
-		if err := tc.ApplyTemplates(mode, nodes); err != nil {
+		if err := tc.applyTemplates(mode, items, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -662,56 +660,82 @@ func (tc *TransformContext) ApplyTemplates(mode *Mode, nodes []goxml.XMLNode) er
 
 const maxRecursionDepth = 10000
 
+// ApplyTemplatesWithParams is like ApplyTemplates and passes parameters to the
+// templates.
 func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.XMLNode, paramValues map[string]goxpath.Sequence) error {
+	return tc.applyTemplates(mode, nodeSequence(nodes), paramValues)
+}
+
+// nodeSequence returns the nodes as a sequence of items.
+func nodeSequence(nodes []goxml.XMLNode) goxpath.Sequence {
+	seq := make(goxpath.Sequence, len(nodes))
+	for i, n := range nodes {
+		seq[i] = n
+	}
+	return seq
+}
+
+// applyTemplates selects the best template for each item and executes it.
+func (tc *TransformContext) applyTemplates(mode *Mode, items goxpath.Sequence, paramValues map[string]goxpath.Sequence) error {
 	tc.recursionDepth++
+	defer func() { tc.recursionDepth-- }()
 	if tc.recursionDepth > maxRecursionDepth {
-		tc.recursionDepth--
 		return fmt.Errorf("XTDE0560: template recursion depth exceeds %d", maxRecursionDepth)
 	}
-	defer func() { tc.recursionDepth-- }()
-	prevItem := tc.CurrentItem
-	tc.CurrentItem = nil
-	defer func() { tc.CurrentItem = prevItem }()
-	for i, node := range nodes {
-		rule, err := mode.GetRule(node, tc.MatchCtx)
-		if err != nil {
+	for i, item := range items {
+		if err := tc.applyTemplate(mode, item, i+1, len(items), paramValues); err != nil {
 			return err
 		}
-
-		prevNode := tc.CurrentNode
-		tc.CurrentNode = node
-
-		if rule == nil {
-			if err := tc.processBuiltIn(mode, node, paramValues); err != nil {
-				return err
-			}
-		} else {
-			// Create isolated variable scope and set parameters.
-			origCtx := tc.XPath.Ctx
-			newCtx := goxpath.CopyContext(origCtx)
-			newCtx.Pos = i + 1
-			newCtx.SetSize(len(nodes))
-			tc.XPath.Ctx = newCtx
-
-			if err := tc.bindParams(rule.Template.Params, paramValues); err != nil {
-				tc.XPath.Ctx = origCtx
-				return err
-			}
-
-			prevRule := tc.CurrentRule
-			tc.CurrentRule = rule
-			if err := tc.ExecuteTemplate(rule.Template); err != nil {
-				tc.CurrentRule = prevRule
-				tc.XPath.Ctx = origCtx
-				return err
-			}
-			tc.CurrentRule = prevRule
-			tc.XPath.Ctx = origCtx
-		}
-
-		tc.CurrentNode = prevNode
 	}
 	return nil
+}
+
+// applyTemplate executes the best template for the item at position pos of the
+// size selected ones.
+func (tc *TransformContext) applyTemplate(mode *Mode, item goxpath.Item, pos, size int, paramValues map[string]goxpath.Sequence) error {
+	var rule *Rule
+	if node, ok := item.(goxml.XMLNode); ok {
+		var err error
+		if rule, err = mode.GetRule(node, tc.MatchCtx); err != nil {
+			return err
+		}
+	} else {
+		rule = mode.bestItemRule(func(r *Rule) bool { return tc.matchesItem(r.pattern, item) })
+	}
+	if rule == nil {
+		defer tc.setFocus(item, pos, size)()
+		return tc.processBuiltIn(mode, item, paramValues)
+	}
+
+	// Create isolated variable scope and set parameters.
+	origCtx, prevRule := tc.XPath.Ctx, tc.CurrentRule
+	tc.XPath.Ctx = goxpath.CopyContext(origCtx)
+	defer func() { tc.XPath.Ctx, tc.CurrentRule = origCtx, prevRule }()
+	defer tc.setFocus(item, pos, size)()
+	if err := tc.bindParams(rule.Template.Params, paramValues); err != nil {
+		return err
+	}
+	tc.CurrentRule = rule
+	return tc.ExecuteTemplate(rule.Template)
+}
+
+// currentItem returns the context item, a node or another item.
+func (tc *TransformContext) currentItem() goxpath.Item {
+	if tc.CurrentItem != nil {
+		return tc.CurrentItem
+	}
+	return tc.CurrentNode
+}
+
+// bestRule returns the best rule of the current mode among the eligible ones
+// that match the context item, or nil.
+func (tc *TransformContext) bestRule(eligible func(*Rule) bool) *Rule {
+	if item := tc.CurrentItem; item != nil {
+		return tc.CurrentMode.bestItemRule(func(r *Rule) bool {
+			return eligible(r) && tc.matchesItem(r.pattern, item)
+		})
+	}
+	return tc.CurrentMode.bestRule(tc.CurrentNode, tc.MatchCtx, eligible)
 }
 
 // evalGlobalDecl binds a global parameter or variable.
@@ -897,26 +921,22 @@ func (instr *XSLApplyTemplates) Execute(ctx *TransformContext) error {
 		}
 	}
 
-	var nodes []goxml.XMLNode
-
+	var items goxpath.Sequence
+	var err error
 	if instr.Select == "" {
 		// Default: select child nodes of current node.
+		if ctx.CurrentItem != nil {
+			return fmt.Errorf("XTTE0510: xsl:apply-templates without select needs a node as the context item")
+		}
 		if ctx.CurrentNode == nil {
 			return nil
 		}
-		nodes = ctx.CurrentNode.Children()
-	} else {
-		result, err := ctx.evalXPath(instr.Select)
-		if err != nil {
-			return fmt.Errorf("xsl:apply-templates select='%s': %w", instr.Select, err)
-		}
-		nodes = sequenceToNodes(result)
+		items = nodeSequence(ctx.CurrentNode.Children())
+	} else if items, err = ctx.evalXPath(instr.Select); err != nil {
+		return fmt.Errorf("xsl:apply-templates select='%s': %w", instr.Select, err)
 	}
-
-	if len(instr.Sorts) > 0 {
-		if err := ctx.sortNodes(nodes, instr.Sorts); err != nil {
-			return err
-		}
+	if items, err = ctx.sortItems(items, instr.Sorts); err != nil {
+		return err
 	}
 
 	// Evaluate with-param values in the caller's context.
@@ -928,7 +948,7 @@ func (instr *XSLApplyTemplates) Execute(ctx *TransformContext) error {
 
 	prevMode := ctx.CurrentMode
 	ctx.CurrentMode = mode
-	err = ctx.ApplyTemplatesWithParams(mode, nodes, paramValues)
+	err = ctx.applyTemplates(mode, items, paramValues)
 	ctx.CurrentMode = prevMode
 	return err
 }
@@ -937,22 +957,17 @@ func (instr *XSLNextMatch) Execute(ctx *TransformContext) error {
 	if ctx.CurrentRule == nil || ctx.CurrentMode == nil {
 		return nil
 	}
-	rule, err := ctx.CurrentMode.GetNextRule(ctx.CurrentNode, ctx.MatchCtx, ctx.CurrentRule)
-	if err != nil {
-		return err
-	}
-	return ctx.applyRule(rule, instr.WithParams)
+	return ctx.applyRule(ctx.bestRule(comesAfter(ctx.CurrentRule)), instr.WithParams)
 }
 
 func (instr *XSLApplyImports) Execute(ctx *TransformContext) error {
 	if ctx.CurrentRule == nil || ctx.CurrentMode == nil {
 		return nil
 	}
-	rule := ctx.CurrentMode.getImportedRule(ctx.CurrentNode, ctx.MatchCtx, ctx.CurrentRule)
-	return ctx.applyRule(rule, instr.WithParams)
+	return ctx.applyRule(ctx.bestRule(importedBy(ctx.CurrentRule)), instr.WithParams)
 }
 
-// applyRule applies rule to the current node, or the built-in rule if rule is
+// applyRule applies rule to the current item, or the built-in rule if rule is
 // nil.
 func (ctx *TransformContext) applyRule(rule *Rule, withParams []XSLWithParam) error {
 	// Evaluate with-param values in the caller's context.
@@ -962,7 +977,7 @@ func (ctx *TransformContext) applyRule(rule *Rule, withParams []XSLWithParam) er
 	}
 	defer ctx.enterTemplate(tunnel)()
 	if rule == nil {
-		return ctx.processBuiltIn(ctx.CurrentMode, ctx.CurrentNode, paramValues)
+		return ctx.processBuiltIn(ctx.CurrentMode, ctx.currentItem(), paramValues)
 	}
 
 	ctx.recursionDepth++
@@ -1328,7 +1343,7 @@ func (instr *XSLComment) Execute(ctx *TransformContext) error {
 		if err != nil {
 			return fmt.Errorf("xsl:comment select='%s': %w", instr.Select, err)
 		}
-		text = result.Stringvalue()
+		text = joinSimpleContent(result, " ")
 	} else if len(instr.Children) > 0 {
 		var err error
 		if text, err = ctx.evalSimpleContent(instr.Children, ""); err != nil {
@@ -1351,7 +1366,7 @@ func (instr *XSLProcessingInstruction) Execute(ctx *TransformContext) error {
 		if err != nil {
 			return fmt.Errorf("xsl:processing-instruction select='%s': %w", instr.Select, err)
 		}
-		text = result.Stringvalue()
+		text = joinSimpleContent(result, " ")
 	} else if len(instr.Children) > 0 {
 		var err error
 		if text, err = ctx.evalSimpleContent(instr.Children, ""); err != nil {
@@ -2221,7 +2236,7 @@ func (ctx *TransformContext) bindParams(params []TemplateParam, values map[strin
 }
 
 // --------------------------------------------------------------------------
-// sortNodes and sortItems sort nodes or items using sort keys.
+// sortItems sorts items using sort keys.
 // --------------------------------------------------------------------------
 
 // itemTime returns the point in time of an xs:dateTime, xs:date or xs:time.
@@ -2235,22 +2250,6 @@ func itemTime(item goxpath.Item) (time.Time, bool) {
 		return time.Time(t), true
 	}
 	return time.Time{}, false
-}
-
-// sortNodes sorts nodes in place.
-func (tc *TransformContext) sortNodes(nodes []goxml.XMLNode, sorts []SortKey) error {
-	items := make(goxpath.Sequence, len(nodes))
-	for i, n := range nodes {
-		items[i] = n
-	}
-	items, err := tc.sortItems(items, sorts)
-	if err != nil {
-		return err
-	}
-	for i, item := range items {
-		nodes[i] = item.(goxml.XMLNode)
-	}
-	return nil
 }
 
 // sortItems returns the items in sorted order. It does not change its
