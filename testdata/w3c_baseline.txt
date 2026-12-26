@@ -3404,7 +3404,11 @@ misc/built-in-templates/built-in-templates-0301
 misc/catalog/catalog-008
 misc/catalog/catalog-010
 misc/collations/collations-0103
+misc/collations/collations-0105
+misc/collations/collations-0106
+misc/collations/collations-0107
 misc/collations/collations-0110
+misc/collations/collations-0125
 misc/collations/collations-0201
 misc/collations/collations-0301
 misc/collations/collations-0401
@@ -3558,6 +3562,9 @@ misc/error/error-1162a
 misc/error/error-1162b
 misc/error/error-1205a
 misc/error/error-1205b
+misc/error/error-1210a
+misc/error/error-1210b
+misc/error/error-1220a
 misc/error/error-1222a
 misc/error/error-1260a
 misc/error/error-1260b
