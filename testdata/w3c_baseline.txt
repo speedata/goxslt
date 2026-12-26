@@ -38,12 +38,9 @@ attr/as/as-0145
 attr/as/as-0152
 attr/as/as-0201
 attr/as/as-0303
-attr/as/as-0501a
 attr/as/as-0701
 attr/as/as-0702
 attr/as/as-0703
-attr/as/as-0801a
-attr/as/as-0802a
 attr/as/as-1202
 attr/as/as-1203
 attr/as/as-1204
@@ -922,6 +919,7 @@ decl/variable/variable-0109
 decl/variable/variable-0110
 decl/variable/variable-0112
 decl/variable/variable-0115
+decl/variable/variable-0116
 decl/variable/variable-0117
 decl/variable/variable-0118
 decl/variable/variable-0120
@@ -2321,6 +2319,7 @@ insn/call-template/call-template-2101
 insn/choose/choose-0101
 insn/choose/choose-0102
 insn/choose/choose-0103
+insn/choose/choose-0104
 insn/choose/choose-0105
 insn/choose/choose-0201
 insn/choose/choose-0202
@@ -2524,6 +2523,7 @@ insn/iterate/iterate-033
 insn/iterate/iterate-034
 insn/iterate/iterate-035
 insn/iterate/iterate-038
+insn/iterate/iterate-039
 insn/iterate/iterate-040
 insn/iterate/iterate-041
 insn/iterate/iterate-042
@@ -2868,6 +2868,7 @@ insn/result-document/result-document-1142
 insn/result-document/result-document-1143
 insn/result-document/result-document-1144
 insn/result-document/result-document-1502
+insn/sequence/sequence-0101
 insn/sequence/sequence-0103
 insn/sequence/sequence-0104
 insn/sequence/sequence-0105
@@ -2879,6 +2880,7 @@ insn/sequence/sequence-0110
 insn/sequence/sequence-0111
 insn/sequence/sequence-0112
 insn/sequence/sequence-0114
+insn/sequence/sequence-0115
 insn/sequence/sequence-0116
 insn/sequence/sequence-0117
 insn/sequence/sequence-0118
@@ -2894,6 +2896,8 @@ insn/sequence/sequence-0128
 insn/sequence/sequence-0129
 insn/sequence/sequence-0130
 insn/sequence/sequence-0132
+insn/sequence/sequence-0133
+insn/sequence/sequence-0134
 insn/sequence/sequence-0135
 insn/sequence/sequence-0136
 insn/sequence/sequence-0138
@@ -5276,6 +5280,8 @@ type/type/type-0128
 type/type/type-0129
 type/type/type-0130
 type/type/type-0131
+type/type/type-0132
+type/type/type-0133
 type/type/type-0135
 type/type/type-0136
 type/type/type-0138
@@ -5297,6 +5303,11 @@ type/type/type-0162
 type/type/type-0163
 type/type/type-0164
 type/type/type-0167
+type/type/type-0169
+type/type/type-0170
+type/type/type-0171
+type/type/type-0172
+type/type/type-0173
 type/type/type-0202
 type/type/type-0203
 type/type/type-0401
