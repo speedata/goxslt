@@ -1,6 +1,7 @@
 package goxslt
 
 import (
+	"encoding/xml"
 	"fmt"
 	"maps"
 	"reflect"
@@ -14,9 +15,10 @@ import (
 // Before a stylesheet is compiled, prepareModule walks through all of its
 // modules in stylesheet tree order (XSLT 3.0 §3.13). It loads the imported and
 // included modules, evaluates the static variables and parameters, and removes
-// the elements whose use-when attribute is false. The order matters: a static
-// variable is visible after its declaration, also in the modules that are
-// imported or included later.
+// the elements whose use-when attribute is false. It also gives the XSLT
+// elements the attributes that their shadow attributes stand for. The order
+// matters: a static variable is visible after its declaration, also in the
+// modules that are imported or included later.
 
 // module is a stylesheet module loaded by an xsl:import or xsl:include.
 type module struct {
@@ -39,7 +41,7 @@ func (cc *compileContext) prepareModule(doc *goxml.XMLDocument) error {
 	if err != nil || root.Namespaces[root.Prefix] != xslNS {
 		return nil // reported by compileStylesheet
 	}
-	include, err := cc.useWhen(root)
+	include, err := cc.prepareAttributes(root)
 	if err != nil {
 		return err
 	}
@@ -51,7 +53,8 @@ func (cc *compileContext) prepareModule(doc *goxml.XMLDocument) error {
 	return cc.prepareChildren(root, true)
 }
 
-// prepareChildren evaluates the use-when attributes of the descendants of elt.
+// prepareChildren prepares the attributes of the descendants of elt and removes
+// the elements that use-when excludes.
 // topLevel is true if the children of elt are declarations.
 func (cc *compileContext) prepareChildren(elt *goxml.Element, topLevel bool) error {
 	excluded := map[goxml.XMLNode]bool{}
@@ -60,7 +63,7 @@ func (cc *compileContext) prepareChildren(elt *goxml.Element, topLevel bool) err
 		if !ok || topLevel && isFutureDeclaration(c) {
 			continue
 		}
-		include, err := cc.useWhen(c)
+		include, err := cc.prepareAttributes(c)
 		if err != nil {
 			return err
 		}
@@ -129,6 +132,65 @@ func preservesSpace(elt *goxml.Element) bool {
 		}
 	}
 	return false
+}
+
+// prepareAttributes evaluates the use-when attribute of elt and, unless it
+// excludes elt, the shadow attributes. It returns the value of use-when.
+func (cc *compileContext) prepareAttributes(elt *goxml.Element) (bool, error) {
+	isUseWhen := func(name string) bool { return name == "use-when" }
+	if err := cc.expandShadows(elt, isUseWhen); err != nil {
+		return false, err
+	}
+	include, err := cc.useWhen(elt)
+	if err != nil || !include {
+		return false, err
+	}
+	return true, cc.expandShadows(elt, func(name string) bool { return !isUseWhen(name) })
+}
+
+// expandShadows evaluates the shadow attributes of the XSLT element elt (XSLT
+// 3.0 §3.13.2) whose names without the underscore are selected. The shadow
+// attribute _name is a static attribute value template. Its value becomes the
+// value of the attribute name, also if elt has that attribute already. On other
+// elements, attributes with an underscore have no special meaning.
+func (cc *compileContext) expandShadows(elt *goxml.Element, selected func(name string) bool) error {
+	if elt.Namespaces[elt.Prefix] != xslNS {
+		return nil
+	}
+	for _, attr := range elt.Attributes() {
+		name, ok := strings.CutPrefix(attr.Name, "_")
+		if !ok || attr.Namespace != "" || name == "" || strings.HasPrefix(name, "_") || !selected(name) {
+			continue
+		}
+		value, err := cc.evalStaticAVT(elt, attr.Value)
+		if err != nil {
+			return fmt.Errorf("XSLT: xsl:%s %s='%s' (line %d): %w", elt.Name, attr.Name, attr.Value, elt.Line, err)
+		}
+		elt.SetAttribute(xml.Attr{Name: xml.Name{Local: name}, Value: value})
+	}
+	return nil
+}
+
+// evalStaticAVT evaluates an attribute value template with static expressions
+// that belongs to elt, see evalStatic.
+func (cc *compileContext) evalStaticAVT(elt *goxml.Element, s string) (string, error) {
+	avt, err := parseAVT(s)
+	if err != nil {
+		return "", err
+	}
+	var sb strings.Builder
+	for _, part := range avt.Parts {
+		if part.Expr == "" {
+			sb.WriteString(part.Text)
+			continue
+		}
+		seq, err := cc.evalStatic(elt, part.Expr)
+		if err != nil {
+			return "", err
+		}
+		sb.WriteString(seq.StringvalueJoin(" "))
+	}
+	return sb.String(), nil
 }
 
 // useWhen returns the effective value of the use-when attribute of elt, which

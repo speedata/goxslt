@@ -92,6 +92,76 @@ func TestUseWhenModules(t *testing.T) {
 	}
 }
 
+func TestShadowAttributes(t *testing.T) {
+	const static = `<xsl:variable name="N" static="yes" select="'x'"/>`
+	main := func(content string) string { return `<xsl:template match="/"><o>` + content + `</o></xsl:template>` }
+	for _, tc := range []struct{ name, body, want string }{
+		{"select", static + main(`<xsl:variable name="x" select="3"/><xsl:value-of _select="${}{$N}"/>`), `<o>3</o>`},
+		{"replaces the attribute", static + main(`<xsl:value-of select="///" _select="'{$N}'"/>`), `<o>x</o>`},
+		{"sequence and escaped braces", main(`<xsl:value-of _select="'{1 to 3}{{}}'"/>`), `<o>1 2 3{}</o>`},
+		{"result is a template again", main(`<xsl:element _name="{{'a'}}"/>`), `<o><a /></o>`},
+		{"static", `<xsl:variable name="v" _static="{'yes'}" select="1"/>` + main(`<xsl:text use-when="$v = 1">a</xsl:text>`), `<o>a</o>`},
+		{"name and select of a static variable", static + `<xsl:variable _name="{$N}y" static="yes" _select="'{$N}'"/>` + main(`<xsl:value-of select="$xy" use-when="$xy = 'x'"/>`), `<o>x</o>`},
+		{"use-when", main(`<xsl:text _use-when="1 = {1}">a</xsl:text><xsl:text _use-when="1 = {2}" use-when="true()">b</xsl:text>`), `<o>a</o>`},
+		{"nothing on an excluded element is evaluated", main(`<xsl:value-of _select="{$missing}" use-when="false()"/>`), `<o />`},
+		{"match", static + `<xsl:template _match="{$N}"><m/></xsl:template>`, `<m />`},
+		{"sort", main(`<xsl:for-each select="1 to 3"><xsl:sort select="." _order="{'desc'}ending"/><xsl:value-of select="."/></xsl:for-each>`), `<o>321</o>`},
+		{"literal elements are unaffected", main(`<a one="1" _one="{1 + 1}"/>`), `<o><a one="1" _one="2" /></o>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseDoc(t, useWhenHead+tc.body+`</xsl:stylesheet>`)
+			before := doc.ToXML()
+			ss, err := Compile(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if doc.ToXML() != before {
+				t.Error("Compile changed the stylesheet document")
+			}
+			res, err := Transform(ss, parseDoc(t, `<x/>`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := SerializeResult(res.Document); got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestShadowAttributeErrors(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"variable that is not static", `<xsl:variable name="v" select="1"/><xsl:variable name="w" _select="{$v}"/>`, "XPST0008"},
+		{"context item", `<xsl:variable name="w" _select="{.}"/>`, "XPDY0002"},
+		{"syntax", `<xsl:variable name="w" _select="{1 +}"/>`, "XPST0003"},
+		{"missing brace", `<xsl:variable name="w" _select="{1"/>`, "unterminated"},
+		{"local static variable", `<xsl:template name="t"><xsl:variable name="v" _static="{'yes'}" select="1"/></xsl:template>`, "XTSE0090"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Compile(parseDoc(t, useWhenHead+tc.body+`</xsl:stylesheet>`))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got error %v, want %s", err, tc.want)
+			}
+		})
+	}
+}
+
+// Shadow attributes work on the root element and select the modules to load.
+func TestShadowAttributeModules(t *testing.T) {
+	got := transformFiles(t, map[string]string{
+		"main.xsl": `<xsl:stylesheet version="3.0" _expand-text="{'yes'}" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+			<xsl:param name="lang" static="yes" select="'de'"/>
+			<xsl:import _href="{$lang}.xsl"/>
+			<xsl:include href="missing.xsl" _href="inc-{$lang}.xsl"/>
+			<xsl:template match="/"><o>{$greeting} <xsl:call-template name="t"/></o></xsl:template></xsl:stylesheet>`,
+		"de.xsl":     useWhenHead + `<xsl:variable name="greeting" select="'Hallo'"/></xsl:stylesheet>`,
+		"inc-de.xsl": useWhenHead + `<xsl:template name="t"><xsl:value-of _select="'{$lang}'"/></xsl:template></xsl:stylesheet>`,
+	}, `<x/>`)
+	if want := `<o>Hallo de</o>`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 func TestStaticParameters(t *testing.T) {
 	doc := parseDoc(t, useWhenHead+`<xsl:param name="p" static="yes" select="'a'"/>
 		<xsl:template match="/"><o><xsl:text use-when="$p = 'b'">static </xsl:text><xsl:value-of select="$p"/></o></xsl:template></xsl:stylesheet>`)
