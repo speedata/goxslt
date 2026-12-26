@@ -52,10 +52,12 @@ func (p *NodeKindTest) MatchesNodeKind() NodeKind { return p.Kind }
 func (p *NodeKindTest) DefaultPriority() float64  { return -0.5 }
 
 // --------------------------------------------------------------------------
-// AnyNodeTest — matches any node (match="node()")
+// AnyNodeTest — matches any node (match="node()" and match=".")
 // --------------------------------------------------------------------------
 
-type AnyNodeTest struct{}
+type AnyNodeTest struct {
+	AnyItem bool // the pattern ".", which also matches items that are not nodes
+}
 
 func (p *AnyNodeTest) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 	// node() in a match pattern matches element, text, comment, PI — but NOT

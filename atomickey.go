@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/speedata/goxml"
@@ -13,11 +14,16 @@ import (
 // atomicKey returns a string that is the same for two atomic values if and
 // only if they are equal. Values whose types cannot be compared, such as 4 and
 // "4", are different; xs:untypedAtomic and xs:anyURI count as xs:string. NaN
-// is equal to itself. A node stands for its string value.
-func atomicKey(item goxpath.Item) string {
+// is equal to itself. A node stands for its string value. Strings are compared
+// with the collation, or by codepoint if it is nil.
+func atomicKey(item goxpath.Item, coll goxpath.Collation) string {
 	switch t := item.(type) {
 	case string, goxpath.XSString, goxpath.XSUntypedAtomic, goxpath.XSAnyURI, goxml.XMLNode:
-		return "string:" + goxpath.ItemStringvalue(item)
+		sv := goxpath.ItemStringvalue(item)
+		if coll != nil {
+			sv = coll.Key(sv)
+		}
+		return "string:" + sv
 	case bool:
 		return "boolean:" + strconv.FormatBool(t)
 	case int:
@@ -45,6 +51,27 @@ func atomicKey(item goxpath.Item) string {
 		return "number:" + floatKey(f)
 	}
 	return fmt.Sprintf("%T:%s", item, goxpath.ItemStringvalue(item))
+}
+
+// compositeKey is atomicKey for a sequence of values.
+func compositeKey(seq goxpath.Sequence, coll goxpath.Collation) string {
+	keys := make([]string, len(seq))
+	for i, item := range seq {
+		keys[i] = atomicKey(item, coll)
+	}
+	return joinKeys(keys)
+}
+
+// joinKeys makes one key of several. The lengths keep ("ab", "c") and
+// ("a", "bc") apart.
+func joinKeys(keys []string) string {
+	var sb strings.Builder
+	for _, s := range keys {
+		sb.WriteString(strconv.Itoa(len(s)))
+		sb.WriteByte(':')
+		sb.WriteString(s)
+	}
+	return sb.String()
 }
 
 // floatKey formats whole numbers exactly and like integers.

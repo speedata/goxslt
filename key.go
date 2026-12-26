@@ -2,8 +2,6 @@ package goxslt
 
 import (
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/speedata/goxml"
 	"github.com/speedata/goxpath"
@@ -41,20 +39,13 @@ func (idx *keyIndex) entryKeys(value goxpath.Sequence) []string {
 			// Single values are compared with eq, where NaN equals nothing,
 			// composite ones with deep-equal().
 		default:
-			keys = append(keys, atomicKey(item))
+			keys = append(keys, atomicKey(item, nil))
 		}
 	}
 	if !idx.composite {
 		return keys
 	}
-	// The lengths keep ("ab", "c") and ("a", "bc") apart.
-	var sb strings.Builder
-	for _, s := range keys {
-		sb.WriteString(strconv.Itoa(len(s)))
-		sb.WriteByte(':')
-		sb.WriteString(s)
-	}
-	return []string{sb.String()}
+	return []string{joinKeys(keys)}
 }
 
 // lookup returns the nodes with the given key value in document order, without
@@ -91,6 +82,7 @@ func (tc *TransformContext) buildKeyIndexFrom(keyName string, root goxml.XMLNode
 	// The index may be built in the middle of an XPath evaluation, so the
 	// focus, current() and the variables must be intact afterwards.
 	defer tc.enterGlobalScope()()
+	tc.setCurrentGroup(nil)
 	defer tc.enterTemplate(nil)()
 	prevNode, prevItem := tc.CurrentNode, tc.CurrentItem
 	defer func() { tc.CurrentNode, tc.CurrentItem = prevNode, prevItem }()

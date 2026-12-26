@@ -1023,13 +1023,31 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		groupAdjacent := attrValue(elt, "group-adjacent")
 		groupStartingWith := attrValue(elt, "group-starting-with")
 		groupEndingWith := attrValue(elt, "group-ending-with")
-		if groupBy == "" && groupAdjacent == "" && groupStartingWith == "" && groupEndingWith == "" {
-			return nil, fmt.Errorf("XSLT: xsl:for-each-group missing grouping attribute (line %d)", elt.Line)
+		count := 0
+		for _, v := range []string{groupBy, groupAdjacent, groupStartingWith, groupEndingWith} {
+			if v != "" {
+				count++
+			}
 		}
-		// composite is validated but not yet honoured: grouping keys are always
-		// treated as single values.
-		if _, err := booleanAttr(elt, "xsl:for-each-group", "composite", false); err != nil {
+		if count != 1 {
+			return nil, fmt.Errorf("XTSE1080: xsl:for-each-group must have exactly one of the attributes group-by, group-adjacent, group-starting-with and group-ending-with (line %d)", elt.Line)
+		}
+		composite, err := booleanAttr(elt, "xsl:for-each-group", "composite", false)
+		if err != nil {
 			return nil, err
+		}
+		if groupBy == "" && groupAdjacent == "" {
+			for _, attr := range elt.Attributes() {
+				if attr.Namespace == "" && (attr.Name == "collation" || attr.Name == "composite") {
+					return nil, fmt.Errorf("XTSE1090: xsl:for-each-group must not have a %s attribute without group-by or group-adjacent (line %d)", attr.Name, elt.Line)
+				}
+			}
+		}
+		var collation AVT
+		if v := attrValue(elt, "collation"); v != "" {
+			if collation, err = parseAVT(v); err != nil {
+				return nil, err
+			}
 		}
 		var groupStartingPat, groupEndingPat Pattern
 		if groupStartingWith != "" {
@@ -1054,7 +1072,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		if err != nil {
 			return nil, err
 		}
-		return &XSLForEachGroup{Select: sel, GroupBy: groupBy, GroupAdjacent: groupAdjacent, GroupStartingPat: groupStartingPat, GroupEndingPat: groupEndingPat, Sorts: sorts, Children: children}, nil
+		return &XSLForEachGroup{Select: sel, GroupBy: groupBy, GroupAdjacent: groupAdjacent, GroupStartingPat: groupStartingPat, GroupEndingPat: groupEndingPat, Composite: composite, Collation: collation, Sorts: sorts, Children: children}, nil
 
 	case "result-document":
 		return compileResultDocument(elt, expandText, namespaces)
@@ -1995,7 +2013,7 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 	case "processing-instruction()":
 		return &NodeKindTest{Kind: NodeProcessingInstruction}, nil
 	case ".":
-		return &AnyNodeTest{}, nil
+		return &AnyNodeTest{AnyItem: true}, nil
 	}
 
 	// processing-instruction(name) pattern: match PI by target name.

@@ -257,6 +257,8 @@ type XSLForEachGroup struct {
 	GroupAdjacent    string        // XPath expression for adjacent grouping key
 	GroupStartingPat Pattern       // compiled pattern for group-starting-with
 	GroupEndingPat   Pattern       // compiled pattern for group-ending-with
+	Composite        bool          // the key is the whole value of the expression
+	Collation        AVT           // collation URI for the keys; empty means the default
 	Sorts            []SortKey     // optional sort keys
 	Children         []Instruction // body to execute per group
 }

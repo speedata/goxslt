@@ -57,38 +57,6 @@ func init() {
 		},
 	})
 	goxpath.RegisterFunction(&goxpath.Function{
-		Name:      "current-group",
-		Namespace: nsFN,
-		F: func(ctx *goxpath.Context, args []goxpath.Sequence) (goxpath.Sequence, error) {
-			if ctx.Store == nil {
-				return goxpath.Sequence{}, nil
-			}
-			if group, ok := ctx.Store["current-group"]; ok {
-				if seq, ok := group.(goxpath.Sequence); ok {
-					return seq, nil
-				}
-			}
-			return goxpath.Sequence{}, nil
-		},
-		DynamicCallError: "XTDE1061",
-	})
-	goxpath.RegisterFunction(&goxpath.Function{
-		Name:      "current-grouping-key",
-		Namespace: nsFN,
-		F: func(ctx *goxpath.Context, args []goxpath.Sequence) (goxpath.Sequence, error) {
-			if ctx.Store == nil {
-				return goxpath.Sequence{""}, nil
-			}
-			if key, ok := ctx.Store["current-grouping-key"]; ok {
-				if s, ok := key.(string); ok {
-					return goxpath.Sequence{s}, nil
-				}
-			}
-			return goxpath.Sequence{""}, nil
-		},
-		DynamicCallError: "XTDE1071",
-	})
-	goxpath.RegisterFunction(&goxpath.Function{
 		Name:      "generate-id",
 		Namespace: nsFN,
 		MaxArg:    1,
@@ -560,6 +528,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 				origCtx := tc.XPath.Ctx
 				newCtx := goxpath.CopyContext(origCtx)
 				tc.XPath.Ctx = newCtx
+				tc.setCurrentGroup(nil)
 
 				// Bind positional parameters with optional type coercion.
 				for i, p := range fdef.Params {
@@ -1207,156 +1176,6 @@ func (instr *XSLPerformSort) Execute(ctx *TransformContext) error {
 	return ctx.appendSequence(items)
 }
 
-func (instr *XSLForEachGroup) Execute(ctx *TransformContext) error {
-	result, err := ctx.evalXPath(instr.Select)
-	if err != nil {
-		return fmt.Errorf("xsl:for-each-group select='%s': %w", instr.Select, err)
-	}
-
-	nodes := sequenceToNodes(result)
-	if len(nodes) == 0 {
-		return nil
-	}
-
-	// Group by key, preserving order of first occurrence.
-	type group struct {
-		key   string
-		nodes []goxml.XMLNode
-	}
-	var groups []group
-
-	if instr.GroupStartingPat != nil {
-		// group-starting-with: start a new group each time a node matches the pattern.
-		for _, node := range nodes {
-			if instr.GroupStartingPat.Matches(node, ctx.MatchCtx) || len(groups) == 0 {
-				groups = append(groups, group{nodes: []goxml.XMLNode{node}})
-			} else {
-				groups[len(groups)-1].nodes = append(groups[len(groups)-1].nodes, node)
-			}
-		}
-	} else if instr.GroupEndingPat != nil {
-		// group-ending-with: current node ends the current group when it matches.
-		for _, node := range nodes {
-			if len(groups) == 0 {
-				groups = append(groups, group{nodes: []goxml.XMLNode{node}})
-			} else {
-				groups[len(groups)-1].nodes = append(groups[len(groups)-1].nodes, node)
-			}
-			if instr.GroupEndingPat.Matches(node, ctx.MatchCtx) {
-				// Start a new group after this node.
-				groups = append(groups, group{})
-			}
-		}
-		// Remove trailing empty group.
-		if len(groups) > 0 && len(groups[len(groups)-1].nodes) == 0 {
-			groups = groups[:len(groups)-1]
-		}
-	} else if instr.GroupAdjacent != "" {
-		// group-adjacent: group consecutive nodes with the same key.
-		var prevKey string
-		for _, node := range nodes {
-			prevNode := ctx.CurrentNode
-			prevItem := ctx.CurrentItem
-			ctx.CurrentNode = node
-			ctx.CurrentItem = nil
-			keyResult, err := ctx.evalXPath(instr.GroupAdjacent)
-			ctx.CurrentNode = prevNode
-			ctx.CurrentItem = prevItem
-			if err != nil {
-				return fmt.Errorf("xsl:for-each-group group-adjacent='%s': %w", instr.GroupAdjacent, err)
-			}
-			key := keyResult.Stringvalue()
-
-			if len(groups) == 0 || key != prevKey {
-				groups = append(groups, group{key: key, nodes: []goxml.XMLNode{node}})
-			} else {
-				groups[len(groups)-1].nodes = append(groups[len(groups)-1].nodes, node)
-			}
-			prevKey = key
-		}
-	} else {
-		// group-by: group by evaluated key expression.
-		keyIdx := make(map[string]int) // key -> index in groups
-		for _, node := range nodes {
-			prevNode := ctx.CurrentNode
-			prevItem := ctx.CurrentItem
-			ctx.CurrentNode = node
-			ctx.CurrentItem = nil
-			keyResult, err := ctx.evalXPath(instr.GroupBy)
-			ctx.CurrentNode = prevNode
-			ctx.CurrentItem = prevItem
-			if err != nil {
-				return fmt.Errorf("xsl:for-each-group group-by='%s': %w", instr.GroupBy, err)
-			}
-			key := keyResult.Stringvalue()
-
-			if idx, ok := keyIdx[key]; ok {
-				groups[idx].nodes = append(groups[idx].nodes, node)
-			} else {
-				keyIdx[key] = len(groups)
-				groups = append(groups, group{key: key, nodes: []goxml.XMLNode{node}})
-			}
-		}
-	}
-
-	// Optional: sort groups by sort keys (applying to first item of each group).
-	if len(instr.Sorts) > 0 {
-		firstItems := make([]goxml.XMLNode, len(groups))
-		for i, g := range groups {
-			firstItems[i] = g.nodes[0]
-		}
-		if err := ctx.sortNodes(firstItems, instr.Sorts); err != nil {
-			return err
-		}
-		// Reorder groups to match sorted first items.
-		sortedGroups := make([]group, len(groups))
-		for i, node := range firstItems {
-			for _, g := range groups {
-				if g.nodes[0] == node {
-					sortedGroups[i] = g
-					break
-				}
-			}
-		}
-		groups = sortedGroups
-	}
-
-	// Execute body for each group.
-	for _, g := range groups {
-		prevNode := ctx.CurrentNode
-		ctx.CurrentNode = g.nodes[0]
-
-		// Set current-grouping-key() and current-group().
-		if ctx.XPath.Ctx.Store == nil {
-			ctx.XPath.Ctx.Store = make(map[any]any)
-		}
-		prevKey := ctx.XPath.Ctx.Store["current-grouping-key"]
-		prevGroup := ctx.XPath.Ctx.Store["current-group"]
-
-		ctx.XPath.Ctx.Store["current-grouping-key"] = g.key
-		groupSeq := make(goxpath.Sequence, len(g.nodes))
-		for i, n := range g.nodes {
-			groupSeq[i] = n
-		}
-		ctx.XPath.Ctx.Store["current-group"] = groupSeq
-
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				ctx.XPath.Ctx.Store["current-grouping-key"] = prevKey
-				ctx.XPath.Ctx.Store["current-group"] = prevGroup
-				ctx.CurrentNode = prevNode
-				return err
-			}
-		}
-
-		ctx.XPath.Ctx.Store["current-grouping-key"] = prevKey
-		ctx.XPath.Ctx.Store["current-group"] = prevGroup
-		ctx.CurrentNode = prevNode
-	}
-
-	return nil
-}
-
 func (instr *XSLIf) Execute(ctx *TransformContext) error {
 	result, err := ctx.evalXPath(instr.Test)
 	if err != nil {
@@ -1811,7 +1630,7 @@ func (instr *XSLMap) BuildMap(ctx *TransformContext) (*goxpath.XPathMap, error) 
 			return nil, fmt.Errorf("XTTE3375: the content of xsl:map must be a sequence of maps, got %T", item)
 		}
 		for _, entry := range part.Entries {
-			key := atomicKey(entry.Key)
+			key := atomicKey(entry.Key, nil)
 			if seen[key] {
 				return nil, fmt.Errorf("XTDE3365: duplicate key '%s' in xsl:map", goxpath.ItemStringvalue(entry.Key))
 			}
@@ -2440,6 +2259,21 @@ func (tc *TransformContext) sortItems(items goxpath.Sequence, sorts []SortKey) (
 	if len(items) == 0 || len(sorts) == 0 {
 		return items, nil
 	}
+	order, err := tc.sortOrder(items, sorts, nil)
+	if err != nil {
+		return nil, err
+	}
+	sorted := make(goxpath.Sequence, len(items))
+	for i, idx := range order {
+		sorted[i] = items[idx]
+	}
+	return sorted, nil
+}
+
+// sortOrder returns the indices of the items in sorted order. If prepare is
+// not nil, it is called before each evaluation of a sort key, with the index of
+// the item, and can change the XPath context.
+func (tc *TransformContext) sortOrder(items goxpath.Sequence, sorts []SortKey, prepare func(i int)) ([]int, error) {
 
 	// Resolve AVT values for sort keys (order, data-type, case-order).
 	type resolvedSort struct {
@@ -2500,6 +2334,9 @@ func (tc *TransformContext) sortItems(items goxpath.Sequence, sorts []SortKey) (
 			// Set position/size so position() and last() work in sort-key expressions.
 			tc.XPath.Ctx.Pos = i + 1
 			tc.XPath.Ctx.SetSize(seqLen)
+			if prepare != nil {
+				prepare(i)
+			}
 			result, err := tc.evalXPath(rs.Select)
 			if err != nil {
 				tc.CurrentNode, tc.CurrentItem = prevNode, prevItem
@@ -2580,11 +2417,7 @@ func (tc *TransformContext) sortItems(items goxpath.Sequence, sorts []SortKey) (
 		}
 		return false
 	})
-	sorted := make(goxpath.Sequence, len(items))
-	for i, idx := range indices {
-		sorted[i] = items[idx]
-	}
-	return sorted, nil
+	return indices, nil
 }
 
 // --------------------------------------------------------------------------
