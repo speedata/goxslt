@@ -754,10 +754,13 @@ func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl, opts TransformOption
 	if !decl.IsParam {
 		return decl.Var.Execute(tc)
 	}
-	if _, ok := opts.Parameters[decl.Param.Name]; !ok && decl.Param.Required {
+	var values map[string]goxpath.Sequence
+	if val, ok := opts.Parameters[decl.Param.Name]; ok {
+		values = map[string]goxpath.Sequence{decl.Param.Name: decl.Param.As.externalValue(val)}
+	} else if decl.Param.Required {
 		return missingParamError("XTDE0050", decl.Param.Name)
 	}
-	return tc.bindParams([]TemplateParam{*decl.Param}, opts.Parameters)
+	return tc.bindParams([]TemplateParam{*decl.Param}, values)
 }
 
 // ExecuteTemplate executes a compiled template body. The result of a template

@@ -24,6 +24,7 @@ const (
 	ItemTypeBoolean                 // xs:boolean
 	ItemTypeMap                     // map(*)
 	ItemTypeArray                   // array(*)
+	ItemTypeAtomic                  // all other atomic types
 )
 
 // Cardinality specifies how many items are expected.
@@ -45,6 +46,8 @@ type SequenceType struct {
 
 	text string                   // item type as written, for error messages
 	kind func(goxml.XMLNode) bool // node test of ItemTypeNode and ItemTypeElement
+
+	atomic *goxpath.AtomicType // type of ItemTypeAtomic
 }
 
 // parseSequenceType parses a sequence type string like "xs:integer",
@@ -113,39 +116,60 @@ func parseSequenceType(s string, namespaces map[string]string) (*SequenceType, e
 		return st, nil
 	}
 
-	switch s {
-	case "item()":
+	switch {
+	case s == "item()":
 		st.Item = ItemTypeItem
-	case "xs:string":
-		st.Item = ItemTypeString
-	case "xs:integer":
-		st.Item = ItemTypeInteger
-	case "xs:double":
-		st.Item = ItemTypeDouble
-	case "xs:boolean":
-		st.Item = ItemTypeBoolean
-	default:
-		if strings.HasPrefix(s, "map(") && strings.HasSuffix(s, ")") {
-			st.Item = ItemTypeMap
-		} else if strings.HasPrefix(s, "array(") && strings.HasSuffix(s, ")") {
-			st.Item = ItemTypeArray
-		} else if strings.HasPrefix(s, "function(") {
-			// Accept function(...) leniently.
-			st.Item = ItemTypeItem
-		} else if strings.HasPrefix(s, "schema-element(") || strings.HasPrefix(s, "schema-attribute(") {
-			st.Item = ItemTypeItem
-		} else if strings.HasPrefix(s, "xs:") || strings.HasPrefix(s, "xsd:") || strings.HasPrefix(s, "Q{") {
-			// Accept other xs:* types and EQName types leniently.
-			st.Item = ItemTypeItem
-		} else if strings.Contains(s, ":") {
-			// Accept prefixed types (user-defined, e.g. my:partNumberType) leniently.
-			st.Item = ItemTypeItem
-		} else {
-			return nil, fmt.Errorf("unsupported sequence type: %s", s)
+	case strings.HasPrefix(s, "function("), strings.HasPrefix(s, "schema-element("), strings.HasPrefix(s, "schema-attribute("):
+		// Accepted, but not checked. A function type can end with its result type.
+		st.Item = ItemTypeItem
+	case !strings.HasSuffix(s, ")"):
+		if err := st.setAtomicType(s, namespaces); err != nil {
+			return nil, err
 		}
+	case strings.HasPrefix(s, "map("):
+		st.Item = ItemTypeMap
+	case strings.HasPrefix(s, "array("):
+		st.Item = ItemTypeArray
+	default:
+		return nil, fmt.Errorf("unsupported sequence type: %s", s)
 	}
 
 	return st, nil
+}
+
+// setAtomicType sets the item type to the atomic type name, a QName or an EQName.
+// There are no schemas, so only the built-in types are known.
+func (st *SequenceType) setAtomicType(name string, namespaces map[string]string) error {
+	ns, local := namespaces[""], name
+	if rest, ok := strings.CutPrefix(name, "Q{"); ok {
+		ns, local, _ = strings.Cut(rest, "}")
+	} else if prefix, rest, ok := strings.Cut(name, ":"); ok {
+		if ns, ok = namespaces[prefix]; !ok && prefix == "xs" {
+			ns = xsNS // predeclared, as in XPath expressions
+		} else if !ok {
+			return fmt.Errorf("XTSE0280: undeclared namespace prefix %q in type %s", prefix, name)
+		}
+		local = rest
+	}
+	if ns == xsNS {
+		st.atomic = goxpath.LookupAtomicType(local)
+	}
+	if st.atomic == nil {
+		return fmt.Errorf("XPST0051: unknown type %s", name)
+	}
+	switch local {
+	case "string":
+		st.Item = ItemTypeString
+	case "integer":
+		st.Item = ItemTypeInteger
+	case "double":
+		st.Item = ItemTypeDouble
+	case "boolean":
+		st.Item = ItemTypeBoolean
+	default:
+		st.Item = ItemTypeAtomic
+	}
+	return nil
 }
 
 // parseKindTest parses a kind test other than schema-element() and
@@ -325,7 +349,32 @@ func coerceSequence(st *SequenceType, seq goxpath.Sequence, code string) (goxpat
 	return result, nil
 }
 
+// externalValue prepares a parameter value that comes from the caller of the
+// transformation. Callers often have strings only, such as the command line. So
+// a string is converted to an atomic type like xs:date as if it was untyped.
+func (st *SequenceType) externalValue(seq goxpath.Sequence) goxpath.Sequence {
+	if st == nil || st.Item != ItemTypeAtomic {
+		return seq
+	}
+	result := make(goxpath.Sequence, len(seq))
+	for i, item := range seq {
+		if s, ok := item.(string); ok && !st.atomic.Matches(item) {
+			item = goxpath.XSUntypedAtomic(s)
+		}
+		result[i] = item
+	}
+	return result
+}
+
 func (st *SequenceType) coerce(seq goxpath.Sequence) (goxpath.Sequence, error) {
+	if st.Item == ItemTypeAtomic {
+		// Atomization can change the number of items.
+		var err error
+		if seq, err = st.atomic.Convert(seq); err != nil {
+			return nil, err
+		}
+	}
+
 	// Check cardinality.
 	n := len(seq)
 	switch st.Cardinality {
@@ -398,7 +447,7 @@ func (st *SequenceType) coerceItem(item any) (any, error) {
 		}
 	}
 	switch typ {
-	case ItemTypeItem:
+	case ItemTypeItem, ItemTypeAtomic: // atomic types: see coerce
 		return item, nil
 
 	case ItemTypeNode, ItemTypeElement:

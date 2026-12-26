@@ -14,6 +14,8 @@ import (
 
 const xslNS = "http://www.w3.org/1999/XSL/Transform"
 
+const xsNS = "http://www.w3.org/2001/XMLSchema"
+
 // variableRefersToSelf checks if an XPath expression references $name.
 // This is a simple scan that looks for $name followed by a non-identifier character
 // (or end of string), to detect self-referencing global variables (XPST0008).

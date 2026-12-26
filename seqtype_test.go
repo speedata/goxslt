@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/speedata/goxml"
+	"github.com/speedata/goxpath"
 )
 
 // The as attribute checks the kind, name and type of nodes (XPath 3.1 §2.5.5)
@@ -104,5 +105,100 @@ func TestSequenceTypeOfNodes(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// The as attribute checks and converts atomic values with the function
+// conversion rules (XPath 3.1 §3.1.5.2).
+func TestSequenceTypeOfAtomics(t *testing.T) {
+	// variable binds sel to a variable of type as and returns its value and
+	// whether it has the type test.
+	variable := func(as, sel, test string) string {
+		return `<xsl:template match="/"><xsl:variable name="v" as="` + as + `" select="` + sel + `"/><xsl:value-of select="$v, $v instance of ` + test + `"/></xsl:template>`
+	}
+	param := func(as string) string {
+		return `<xsl:param name="p" as="` + as + `"/><xsl:template match="/"><xsl:value-of select="$p instance of ` + as + `"/></xsl:template>`
+	}
+	for _, tc := range []struct {
+		name, body string
+		param      any
+		want       string // result, or error code
+	}{
+		{"attribute to date", variable("xs:date", "/doc/@d", "xs:date"), nil, "2024-02-29 true"},
+		{"other prefix", variable("xsd:date", "/doc/@d", "xs:date"), nil, "2024-02-29 true"},
+		{"EQName", variable("Q{http://www.w3.org/2001/XMLSchema}date", "/doc/@d", "xs:date"), nil, "2024-02-29 true"},
+		{"other prefix integer", variable("xsd:integer", "/doc/@n", "xs:integer"), nil, "7 true"},
+		{"content to date", `<xsl:template match="/"><xsl:variable name="v" as="xs:date"><xsl:value-of select="/doc/@d"/></xsl:variable><xsl:value-of select="year-from-date($v)"/></xsl:template>`, nil, "2024"},
+		{"string to date", variable("xs:date", "'2024-02-29'", "xs:date"), nil, "XTTE0570"},
+		{"invalid date", variable("xs:date", "/doc/@n", "xs:date"), nil, "XTTE0570"},
+		{"empty", variable("xs:date", "()", "xs:date"), nil, "XTTE0570"},
+		{"optional empty", variable("xs:date?", "()", "xs:date?"), nil, "true"},
+		{"negative decimal", variable("xs:decimal", "-1.5", "xs:decimal"), nil, "-1.5 true"},
+		{"array", variable("xs:date+", "[/doc/@d, /doc/@d]", "xs:date+"), nil, "2024-02-29 2024-02-29 true"},
+		{"array count", variable("xs:date", "[/doc/@d, /doc/@d]", "xs:date"), nil, "XTTE0570"},
+		{"anyAtomicType", variable("xs:anyAtomicType", "/doc/@n", "xs:untypedAtomic"), nil, "7 true"},
+		{"unknown type", variable("xs:dat", "1", "xs:date"), nil, "XPST0051"},
+		{"user type", variable("q:type", "1", "xs:date"), nil, "XPST0051"},
+		{"type without namespace", variable("date", "1", "xs:date"), nil, "XPST0051"},
+		{"undeclared prefix", variable("x:date", "1", "xs:date"), nil, "XTSE0280"},
+		{"function type", `<xsl:template match="/"><xsl:variable name="v" as="function(xs:string) as xs:integer" select="string-length#1"/><xsl:value-of select="$v('abc')"/></xsl:template>`, nil, "3"},
+		{"function param", `<xsl:function name="q:f"><xsl:param name="p" as="xs:date"/><xsl:sequence select="$p + xs:dayTimeDuration('P1D')"/></xsl:function><xsl:template match="/"><xsl:value-of select="q:f(/doc/@d)"/></xsl:template>`, nil, "2024-03-01"},
+		{"function result", `<xsl:function name="q:f" as="xs:gYear"><xsl:sequence select="1"/></xsl:function><xsl:template match="/"><xsl:value-of select="q:f()"/></xsl:template>`, nil, "XTTE0780"},
+
+		// Strings from the caller count as untyped.
+		{"stylesheet param", param("xs:date"), "2024-02-29", "true"},
+		{"stylesheet param token", param("xs:token"), "a", "true"},
+		{"stylesheet param invalid", param("xs:date"), "x", "XTTE0590"},
+		{"stylesheet param type", param("xs:date"), true, "XTTE0590"},
+		{"stylesheet param any", param("xs:anyAtomicType"), "a", "true"},
+	} {
+		style, err := goxml.Parse(strings.NewReader(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:q="urn:p" exclude-result-prefixes="#all">` + tc.body + `</xsl:stylesheet>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := goxml.Parse(strings.NewReader(`<doc n="7" d="2024-02-29"/>`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var opts TransformOptions
+		if tc.param != nil {
+			opts.Parameters = map[string]goxpath.Sequence{"p": {tc.param}}
+		}
+		var got string
+		ss, err := Compile(style)
+		if err == nil {
+			var res *TransformResult
+			if res, err = TransformWithOptions(ss, src, opts); err == nil {
+				got = SerializeResult(res.Document)
+			}
+		}
+		if err != nil {
+			if got = err.Error(); strings.Contains(got, tc.want+": ") {
+				continue
+			}
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestStaticParamConversion(t *testing.T) {
+	style, err := goxml.Parse(strings.NewReader(`<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+<xsl:param name="p" static="yes" as="xs:date"/>
+<xsl:template match="/" use-when="year-from-date($p) = 2024">ok</xsl:template></xsl:stylesheet>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss, err := CompileWithOptions(style, CompileOptions{StaticParameters: map[string]goxpath.Sequence{"p": {"2024-02-29"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Transform(ss, &goxml.XMLDocument{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SerializeResult(res.Document); got != "ok" {
+		t.Errorf("got %q, want ok", got)
 	}
 }

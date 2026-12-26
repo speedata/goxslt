@@ -352,7 +352,7 @@ func (cc *compileContext) staticValue(elt *goxml.Element, name string, isParam b
 	supplied, ok := cc.opts.StaticParameters[name]
 	switch {
 	case isParam && ok:
-		value = supplied
+		value = as.externalValue(supplied)
 	case required:
 		return nil, missingParamError("XTDE0050", name)
 	case hasSelect:
