@@ -3220,6 +3220,7 @@ insn/sequence/sequence-2301
 insn/sort/sort-001
 insn/sort/sort-002
 insn/sort/sort-003
+insn/sort/sort-004
 insn/sort/sort-005
 insn/sort/sort-006
 insn/sort/sort-007
@@ -3263,6 +3264,7 @@ insn/sort/sort-047
 insn/sort/sort-048
 insn/sort/sort-049
 insn/sort/sort-050
+insn/sort/sort-051
 insn/sort/sort-052
 insn/sort/sort-053
 insn/sort/sort-054
@@ -3545,6 +3547,7 @@ misc/error/error-0790a3
 misc/error/error-0835a
 misc/error/error-0865a
 misc/error/error-0905b
+misc/error/error-1015a
 misc/error/error-1035a
 misc/error/error-1061a
 misc/error/error-1071a
