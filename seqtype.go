@@ -3,6 +3,7 @@ package goxslt
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,6 +34,7 @@ const (
 	CardZeroOrOne                     // ?
 	CardZeroOrMore                    // *
 	CardOneOrMore                     // +
+	CardZero                          // empty-sequence()
 )
 
 // SequenceType represents a parsed XSLT/XPath sequence type declaration
@@ -40,11 +42,15 @@ const (
 type SequenceType struct {
 	Item        ItemType
 	Cardinality Cardinality
+
+	text string                   // item type as written, for error messages
+	kind func(goxml.XMLNode) bool // node test of ItemTypeNode and ItemTypeElement
 }
 
 // parseSequenceType parses a sequence type string like "xs:integer",
-// "node()*", or "xs:string?" into a SequenceType.
-func parseSequenceType(s string) (*SequenceType, error) {
+// "element(row)*", or "xs:string?" into a SequenceType. Names in kind tests are
+// resolved with namespaces, see patternNamespaces.
+func parseSequenceType(s string, namespaces map[string]string) (*SequenceType, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return nil, fmt.Errorf("empty sequence type")
@@ -63,7 +69,7 @@ func parseSequenceType(s string) (*SequenceType, error) {
 
 	// Handle empty-sequence()
 	if s == "empty-sequence()" {
-		return &SequenceType{Item: ItemTypeItem, Cardinality: CardZeroOrMore}, nil
+		return &SequenceType{Item: ItemTypeItem, Cardinality: CardZero, text: s}, nil
 	}
 
 	st := &SequenceType{}
@@ -87,14 +93,29 @@ func parseSequenceType(s string) (*SequenceType, error) {
 	default:
 		st.Cardinality = CardOne
 	}
+	s = strings.TrimSpace(s)
+
+	// [105] ParenthesizedItemType
+	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	st.text = s
+
+	kind, err := parseKindTest(s, namespaces)
+	if err != nil {
+		return nil, err
+	}
+	if kind != nil {
+		st.Item, st.kind = ItemTypeNode, kind
+		if strings.HasPrefix(s, "element") {
+			st.Item = ItemTypeElement
+		}
+		return st, nil
+	}
 
 	switch s {
 	case "item()":
 		st.Item = ItemTypeItem
-	case "node()":
-		st.Item = ItemTypeNode
-	case "element()":
-		st.Item = ItemTypeElement
 	case "xs:string":
 		st.Item = ItemTypeString
 	case "xs:integer":
@@ -108,17 +129,9 @@ func parseSequenceType(s string) (*SequenceType, error) {
 			st.Item = ItemTypeMap
 		} else if strings.HasPrefix(s, "array(") && strings.HasSuffix(s, ")") {
 			st.Item = ItemTypeArray
-		} else if strings.HasPrefix(s, "element(") || strings.HasPrefix(s, "attribute(") {
-			// Accept element(...) and attribute(...) leniently as generic item().
-			st.Item = ItemTypeItem
 		} else if strings.HasPrefix(s, "function(") {
 			// Accept function(...) leniently.
 			st.Item = ItemTypeItem
-		} else if s == "text()" || s == "comment()" || s == "processing-instruction()" || s == "document-node()" || s == "namespace-node()" {
-			st.Item = ItemTypeNode
-		} else if strings.HasPrefix(s, "document-node(") {
-			// document-node(element(...)) etc.
-			st.Item = ItemTypeNode
 		} else if strings.HasPrefix(s, "schema-element(") || strings.HasPrefix(s, "schema-attribute(") {
 			st.Item = ItemTypeItem
 		} else if strings.HasPrefix(s, "xs:") || strings.HasPrefix(s, "xsd:") || strings.HasPrefix(s, "Q{") {
@@ -135,6 +148,162 @@ func parseSequenceType(s string) (*SequenceType, error) {
 	return st, nil
 }
 
+// parseKindTest parses a kind test other than schema-element() and
+// schema-attribute(). It returns nil if s is not a kind test. Unlike in a match
+// pattern, node() includes document nodes and attributes.
+func parseKindTest(s string, namespaces map[string]string) (func(goxml.XMLNode) bool, error) {
+	name, arg, ok := strings.Cut(s, "(")
+	if !ok || !strings.HasSuffix(arg, ")") {
+		return nil, nil
+	}
+	name, arg = strings.TrimSpace(name), strings.TrimSpace(arg[:len(arg)-1])
+	ofKind := func(kind NodeKind) func(goxml.XMLNode) bool {
+		return func(n goxml.XMLNode) bool { return NodeKindOf(n) == kind }
+	}
+
+	switch name {
+	case "element":
+		// Nodes are never validated, so there are no other types than the untyped ones.
+		return parseNameAndType(arg, NodeElement, namespaces, "untyped", "anyType")
+	case "attribute":
+		return parseNameAndType(arg, NodeAttribute, namespaces, "untypedAtomic", "anyAtomicType", "anySimpleType", "anyType")
+	case "document-node":
+		if arg == "" || strings.HasPrefix(arg, "schema-element") {
+			return ofKind(NodeDocument), nil
+		}
+		if !strings.HasPrefix(arg, "element") {
+			return nil, fmt.Errorf("XPST0003: invalid argument of document-node(): %s", arg)
+		}
+		element, err := parseKindTest(arg, namespaces)
+		if err != nil {
+			return nil, err
+		}
+		if element == nil {
+			return nil, fmt.Errorf("XPST0003: invalid argument of document-node(): %s", arg)
+		}
+		return func(n goxml.XMLNode) bool { return isDocumentOf(n, element) }, nil
+	case "processing-instruction":
+		if arg == "" {
+			return ofKind(NodeProcessingInstruction), nil
+		}
+		target := strings.TrimSpace(strings.Trim(arg, `'"`))
+		return func(n goxml.XMLNode) bool {
+			pi, ok := n.(goxml.ProcInst)
+			return ok && pi.Target == target
+		}, nil
+	}
+
+	var test func(goxml.XMLNode) bool
+	switch name {
+	case "node":
+		test = func(goxml.XMLNode) bool { return true }
+	case "text":
+		test = ofKind(NodeText)
+	case "comment":
+		test = ofKind(NodeComment)
+	case "namespace-node":
+		test = func(n goxml.XMLNode) bool {
+			_, ok := n.(goxml.NamespaceNode)
+			return ok
+		}
+	default:
+		return nil, nil
+	}
+	if arg != "" {
+		return nil, fmt.Errorf("XPST0003: %s() has no argument, got %s", name, arg)
+	}
+	return test, nil
+}
+
+// parseNameAndType parses the argument of element() and attribute():
+// (NameOrWildcard ("," TypeName "?"?)?)?. Nodes are never validated against a
+// schema, so a type name matches either all nodes (if its local name is in
+// untyped) or none.
+func parseNameAndType(arg string, kind NodeKind, namespaces map[string]string, untyped ...string) (func(goxml.XMLNode) bool, error) {
+	name, typeName, hasType := strings.Cut(arg, ",")
+	name = strings.TrimSpace(name)
+	if name == "" && !hasType {
+		name = "*"
+	}
+	local := name
+	if strings.HasPrefix(name, "Q{") {
+		_, local, _ = strings.Cut(name, "}")
+	}
+	if name != "*" && (local == "" || strings.ContainsAny(local, "*(){}@/ ")) {
+		return nil, fmt.Errorf("XPST0003: invalid name %q in kind test", name)
+	}
+	if hasType {
+		typeName = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(typeName), "?"))
+		if typeName == "" {
+			return nil, fmt.Errorf("XPST0003: type name expected in kind test")
+		}
+		if !slices.Contains(untyped, typeName[strings.LastIndexAny(typeName, ":}")+1:]) {
+			return func(goxml.XMLNode) bool { return false }, nil
+		}
+	}
+	test, err := parseNameTest(name, kind, namespaces)
+	if err != nil {
+		return nil, err
+	}
+	return func(n goxml.XMLNode) bool { return test.Matches(n, nil) }, nil
+}
+
+// isDocumentOf reports whether n is a document node with exactly one element
+// child, which satisfies element, and no text node children.
+func isDocumentOf(n goxml.XMLNode, element func(goxml.XMLNode) bool) bool {
+	doc, ok := n.(*goxml.XMLDocument)
+	if !ok {
+		return false
+	}
+	elements := 0
+	for _, child := range doc.Children() {
+		switch child.(type) {
+		case *goxml.Element:
+			elements++
+			if !element(child) {
+				return false
+			}
+		case goxml.CharData:
+			return false
+		}
+	}
+	return elements == 1
+}
+
+// describeItem returns the type of item for error messages.
+func describeItem(item any) string {
+	switch t := item.(type) {
+	case *goxml.Element:
+		return "element(" + expandedName(t.Namespaces[t.Prefix], t.Name) + ")"
+	case *goxml.Attribute:
+		return "attribute(" + expandedName(t.Namespace, t.Name) + ")"
+	case *goxml.XMLDocument:
+		return "document-node()"
+	case goxml.CharData:
+		return "text()"
+	case goxml.Comment:
+		return "comment()"
+	case goxml.ProcInst:
+		return "processing-instruction(" + t.Target + ")"
+	case goxml.NamespaceNode:
+		return "namespace-node()"
+	case *goxpath.XPathMap:
+		return "map(*)"
+	case *goxpath.XPathArray:
+		return "array(*)"
+	case *goxpath.XPathFunction:
+		return "function(*)"
+	}
+	return goxpath.TypeIDOf(item)
+}
+
+func expandedName(ns, local string) string {
+	if ns == "" {
+		return local
+	}
+	return "Q{" + ns + "}" + local
+}
+
 // atomicZeroValue returns the zero value for string types.
 // Only xs:string gets a zero value ("") since empty output from xsl:value-of
 // is a common pattern in XSLT stylesheets with as="xs:string" functions.
@@ -146,8 +315,17 @@ func atomicZeroValue(typ ItemType) (any, bool) {
 }
 
 // coerceSequence validates and coerces a sequence to match the declared type.
-// It returns the coerced sequence or an error if the value cannot be converted.
-func coerceSequence(st *SequenceType, seq goxpath.Sequence) (goxpath.Sequence, error) {
+// It returns the coerced sequence or an error with the given code if the value
+// cannot be converted.
+func coerceSequence(st *SequenceType, seq goxpath.Sequence, code string) (goxpath.Sequence, error) {
+	result, err := st.coerce(seq)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", code, err)
+	}
+	return result, nil
+}
+
+func (st *SequenceType) coerce(seq goxpath.Sequence) (goxpath.Sequence, error) {
 	// Check cardinality.
 	n := len(seq)
 	switch st.Cardinality {
@@ -172,6 +350,10 @@ func coerceSequence(st *SequenceType, seq goxpath.Sequence) (goxpath.Sequence, e
 		if n == 0 {
 			return nil, fmt.Errorf("expected at least 1 item, got 0")
 		}
+	case CardZero:
+		if n > 0 {
+			return nil, fmt.Errorf("expected the empty sequence, got %d items", n)
+		}
 	case CardZeroOrMore:
 		// any count is fine
 	}
@@ -183,7 +365,7 @@ func coerceSequence(st *SequenceType, seq goxpath.Sequence) (goxpath.Sequence, e
 	// Coerce each item.
 	result := make(goxpath.Sequence, n)
 	for i, item := range seq {
-		coerced, err := coerceItem(st.Item, item)
+		coerced, err := st.coerceItem(item)
 		if err != nil {
 			return nil, err
 		}
@@ -192,12 +374,13 @@ func coerceSequence(st *SequenceType, seq goxpath.Sequence) (goxpath.Sequence, e
 	return result, nil
 }
 
-func coerceItem(typ ItemType, item any) (any, error) {
-	if doc, ok := item.(*goxml.XMLDocument); ok {
+func (st *SequenceType) coerceItem(item any) (any, error) {
+	typ := st.Item
+	if _, ok := item.(goxml.XMLNode); ok {
 		switch typ {
 		case ItemTypeInteger, ItemTypeDouble, ItemTypeBoolean:
 			// The function conversion rules atomize the node.
-			item = goxml.CharData{Contents: strings.TrimSpace(doc.Stringvalue())}
+			item = strings.TrimSpace(goxpath.ItemStringvalue(item))
 		}
 	}
 	switch typ {
@@ -218,29 +401,11 @@ func coerceItem(typ ItemType, item any) (any, error) {
 	case ItemTypeItem:
 		return item, nil
 
-	case ItemTypeNode:
-		if _, ok := item.(goxml.XMLNode); ok {
+	case ItemTypeNode, ItemTypeElement:
+		if n, ok := item.(goxml.XMLNode); ok && st.kind(n) {
 			return item, nil
 		}
-		// Wrap atomic values as text nodes.
-		if s, ok := item.(string); ok {
-			return goxml.CharData{Contents: s}, nil
-		}
-		return nil, fmt.Errorf("expected node(), got %T", item)
-
-	case ItemTypeElement:
-		if _, ok := item.(*goxml.Element); ok {
-			return item, nil
-		}
-		// If given a document node, extract the root element.
-		if doc, ok := item.(*goxml.XMLDocument); ok {
-			for _, child := range doc.Children() {
-				if elt, ok := child.(*goxml.Element); ok {
-					return elt, nil
-				}
-			}
-		}
-		return nil, fmt.Errorf("expected element(), got %T", item)
+		return nil, fmt.Errorf("expected %s, got %s", st.text, describeItem(item))
 
 	case ItemTypeString:
 		return coerceString(item)
@@ -320,8 +485,6 @@ func coerceInteger(item any) (any, error) {
 			return 1, nil
 		}
 		return 0, nil
-	case goxml.CharData:
-		return parseStringAsInteger(v.Contents)
 	default:
 		return nil, fmt.Errorf("cannot convert %T to xs:integer", item)
 	}
@@ -365,32 +528,14 @@ func coerceDouble(item any) (any, error) {
 			return 1.0, nil
 		}
 		return 0.0, nil
-	case goxml.CharData:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v.Contents), 64)
-		if err != nil {
-			return nil, fmt.Errorf("cannot convert %q to xs:double", v.Contents)
-		}
-		return f, nil
-	case *goxml.Element:
-		// Extract text content and convert to double.
-		sv := goxpath.ItemStringvalue(item)
-		f, err := strconv.ParseFloat(strings.TrimSpace(sv), 64)
-		if err != nil {
-			return nil, fmt.Errorf("cannot convert %T to xs:double", item)
-		}
-		return f, nil
 	default:
 		return nil, fmt.Errorf("cannot convert %T to xs:double", item)
 	}
 }
 
 func coerceBoolean(item any) (any, error) {
-	// Text nodes and strings are cast by their lexical form.
-	text, isText := item.(string)
-	if cd, ok := item.(goxml.CharData); ok {
-		text, isText = cd.Contents, true
-	}
-	if isText {
+	// Strings are cast by their lexical form.
+	if text, ok := item.(string); ok {
 		switch strings.TrimSpace(text) {
 		case "true", "1":
 			return true, nil

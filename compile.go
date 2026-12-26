@@ -714,12 +714,16 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 		return err
 	}
 	body.Name = nameAttr
+	body.label = "name='" + nameAttr + "'"
+	if nameAttr == "" {
+		body.label = "match='" + matchAttr + "'"
+	}
 	body.importsFrom = cc.importsFrom
 	body.BaseURI = staticBaseURI(cc.moduleURI, elt)
 
 	// Parse optional as attribute for return type checking.
 	if asStr := attrValue(elt, "as"); asStr != "" {
-		asType, asErr := parseSequenceType(asStr)
+		asType, asErr := parseSequenceType(asStr, patternNamespaces(elt))
 		if asErr != nil {
 			return fmt.Errorf("XSLT: xsl:template name='%s' as='%s': %w", nameAttr, asStr, asErr)
 		}
@@ -1263,7 +1267,7 @@ func compileVariable(elt *goxml.Element, expandTexts ...bool) (*XSLVariable, err
 	var asType *SequenceType
 	if asStr := attrValue(elt, "as"); asStr != "" {
 		var err error
-		asType, err = parseSequenceType(asStr)
+		asType, err = parseSequenceType(asStr, patternNamespaces(elt))
 		if err != nil {
 			return nil, fmt.Errorf("XSLT: xsl:variable name='%s' as='%s': %w", name, asStr, err)
 		}
@@ -1466,7 +1470,7 @@ func compileParam(elt *goxml.Element, expandText bool, namespaces map[string]str
 		}
 	}
 	if as := attrValue(elt, "as"); as != "" {
-		if p.As, err = parseSequenceType(as); err != nil {
+		if p.As, err = parseSequenceType(as, patternNamespaces(elt)); err != nil {
 			return p, fmt.Errorf("XSLT: xsl:param name='%s' as='%s': %w", p.Name, as, err)
 		}
 	}
@@ -1498,7 +1502,7 @@ func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[strin
 			}
 		}
 		if as := attrValue(childElt, "as"); as != "" {
-			if wp.As, err = parseSequenceType(as); err != nil {
+			if wp.As, err = parseSequenceType(as, patternNamespaces(childElt)); err != nil {
 				return nil, fmt.Errorf("XSLT: xsl:with-param name='%s' as='%s': %w", wp.Name, as, err)
 			}
 		}
@@ -1641,7 +1645,7 @@ func (cc *compileContext) compileFunction(elt *goxml.Element) error {
 	var asType *SequenceType
 	if asStr := attrValue(elt, "as"); asStr != "" {
 		var parseErr error
-		asType, parseErr = parseSequenceType(asStr)
+		asType, parseErr = parseSequenceType(asStr, patternNamespaces(elt))
 		if parseErr != nil {
 			return fmt.Errorf("XSLT: xsl:function name='%s' as='%s': %w", name, asStr, parseErr)
 		}
@@ -2188,7 +2192,7 @@ func parseNameTest(name string, kind NodeKind, namespaces map[string]string) (Pa
 			nsURI, ok = "http://www.w3.org/XML/1998/namespace", true
 		}
 		if !ok || prefix == "" {
-			return nil, fmt.Errorf("XTSE0280: undeclared namespace prefix %q in pattern", prefix)
+			return nil, fmt.Errorf("XTSE0280: undeclared namespace prefix %q", prefix)
 		}
 	default:
 		local = name

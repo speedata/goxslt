@@ -132,6 +132,7 @@ type TemplateBody struct {
 	Instructions []Instruction   // compiled instruction tree (after params)
 	As           *SequenceType   // optional return type declaration (as attribute)
 	BaseURI      string          // static base URI of the declaration
+	label        string          // name or match attribute, for error messages
 	importsFrom  int             // lowest precedence of the modules that the declaring module imports
 }
 

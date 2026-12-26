@@ -57,7 +57,7 @@ func (ctx *TransformContext) evalWithParams(withParams []XSLWithParam) (values, 
 	tunnel = ctx.tunnelParams
 	copied := false
 	for _, wp := range withParams {
-		val, err := ctx.evalBinding(wp.Select, wp.Children, wp.As)
+		val, err := ctx.evalBinding(wp.Select, wp.Children, wp.As, "XTTE0570")
 		if err != nil {
 			return nil, nil, fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
 		}

@@ -561,7 +561,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 					arg := args[i]
 					if p.As != nil {
 						var coerceErr error
-						arg, coerceErr = coerceSequence(p.As, arg)
+						arg, coerceErr = coerceSequence(p.As, arg, "XTTE0790")
 						if coerceErr != nil {
 							tc.XPath.Ctx = origCtx
 							return nil, fmt.Errorf("xsl:function %s:%s param $%s: %w", fdef.Namespace, fdef.LocalName, p.Name, coerceErr)
@@ -586,7 +586,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 
 				// Validate/coerce return type.
 				if fdef.As != nil {
-					seq, err = coerceSequence(fdef.As, seq)
+					seq, err = coerceSequence(fdef.As, seq, "XTTE0780")
 					if err != nil {
 						return nil, fmt.Errorf("xsl:function %s:%s return type: %w", fdef.Namespace, fdef.LocalName, err)
 					}
@@ -746,8 +746,26 @@ func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl, opts TransformOption
 	return tc.bindParams([]TemplateParam{*decl.Param}, opts.Parameters)
 }
 
-// ExecuteTemplate executes a compiled template body.
+// ExecuteTemplate executes a compiled template body. The result of a template
+// with an as attribute is collected and checked before it is written.
 func (tc *TransformContext) ExecuteTemplate(tmpl *TemplateBody) error {
+	if tmpl.As == nil || tmpl.As.Item == ItemTypeItem && tmpl.As.Cardinality == CardZeroOrMore {
+		return tc.executeBody(tmpl)
+	}
+	list, err := tc.collectItems(func(*itemList) error {
+		return tc.executeBody(tmpl)
+	})
+	if err != nil {
+		return err
+	}
+	seq, err := coerceSequence(tmpl.As, list.items, "XTTE0505")
+	if err != nil {
+		return fmt.Errorf("xsl:template %s: %w", tmpl.label, err)
+	}
+	return tc.appendSequence(seq)
+}
+
+func (tc *TransformContext) executeBody(tmpl *TemplateBody) error {
 	return tc.withBaseURI(tmpl.BaseURI, func() error {
 		for _, instr := range tmpl.Instructions {
 			if err := instr.Execute(tc); err != nil {
@@ -1100,7 +1118,7 @@ func (instr *XSLIterate) Execute(ctx *TransformContext) error {
 			paramMap := nextParams.(map[string]goxpath.Sequence)
 			for name, val := range paramMap {
 				if as := paramTypes[name]; as != nil {
-					if val, err = coerceSequence(as, val); err != nil {
+					if val, err = coerceSequence(as, val, "XTTE0590"); err != nil {
 						ctx.XPath.Ctx = origCtx
 						return fmt.Errorf("xsl:iterate xsl:param name='%s': %w", name, err)
 					}
@@ -1384,7 +1402,7 @@ func (ctx *TransformContext) variableContent(children []Instruction, tree bool) 
 }
 
 func (instr *XSLVariable) Execute(ctx *TransformContext) error {
-	val, err := ctx.evalBinding(instr.Select, instr.Children, instr.As)
+	val, err := ctx.evalBinding(instr.Select, instr.Children, instr.As, "XTTE0570")
 	if err != nil {
 		return fmt.Errorf("xsl:variable name='%s': %w", instr.Name, err)
 	}
@@ -2186,24 +2204,6 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 		return err
 	}
 
-	// If the template has a declared return type (as attribute), capture
-	// output in a fragment and validate the result type (XTTE0505).
-	if tmpl.As != nil {
-		list, err := ctx.collectItems(func(*itemList) error {
-			return ctx.ExecuteTemplate(tmpl)
-		})
-		ctx.XPath.Ctx = origCtx
-		if err != nil {
-			return err
-		}
-		seq, err := coerceSequence(tmpl.As, list.items)
-		if err != nil {
-			return fmt.Errorf("XTTE0505: xsl:call-template name='%s': return type %w", instr.Name, err)
-		}
-		// Write the coerced result back to the actual output.
-		return ctx.appendSequence(seq)
-	}
-
 	err = ctx.ExecuteTemplate(tmpl)
 
 	// Restore original context.
@@ -2314,7 +2314,8 @@ func resolveSortCollation(tc *TransformContext, sk SortKey, caseOrder string) (g
 // xsl:param, xsl:with-param; XSLT 3.0 §9.3). Content without "as" gives a
 // document node, content with "as" a sequence. Without select and content, the
 // value is a zero-length string, or the empty sequence if there is an "as".
-func (ctx *TransformContext) evalBinding(sel string, children []Instruction, as *SequenceType) (goxpath.Sequence, error) {
+// A value that does not match "as" is an error with the given code.
+func (ctx *TransformContext) evalBinding(sel string, children []Instruction, as *SequenceType, code string) (goxpath.Sequence, error) {
 	var val goxpath.Sequence
 	var err error
 	switch {
@@ -2338,7 +2339,7 @@ func (ctx *TransformContext) evalBinding(sel string, children []Instruction, as 
 		return nil, err
 	}
 	if as != nil {
-		return coerceSequence(as, val)
+		return coerceSequence(as, val, code)
 	}
 	return val, nil
 }
@@ -2360,9 +2361,9 @@ func (ctx *TransformContext) bindParams(params []TemplateParam, values map[strin
 			return missingParamError("XTDE0700", p.Name)
 		}
 		if !ok {
-			val, err = ctx.evalBinding(p.Select, p.Children, p.As)
+			val, err = ctx.evalBinding(p.Select, p.Children, p.As, "XTTE0600")
 		} else if p.As != nil {
-			val, err = coerceSequence(p.As, val)
+			val, err = coerceSequence(p.As, val, "XTTE0590")
 		}
 		if err != nil {
 			return fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
