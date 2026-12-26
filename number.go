@@ -70,7 +70,7 @@ func numberMultiple(node goxml.XMLNode, count, from Pattern, mc *MatchContext) [
 		if count.Matches(cur, mc) {
 			ancestors = append(ancestors, cur)
 		}
-		cur = elementParent(cur)
+		cur = cur.GetParent()
 	}
 	if len(ancestors) == 0 {
 		return nil
@@ -107,21 +107,25 @@ func findAncestorOrSelf(node goxml.XMLNode, count, from Pattern, mc *MatchContex
 		if from != nil && from.Matches(cur, mc) {
 			return nil
 		}
-		cur = elementParent(cur)
+		cur = cur.GetParent()
 	}
 	return nil
 }
 
 // countPrecedingSiblings counts how many preceding siblings match count.
 func countPrecedingSiblings(node goxml.XMLNode, count Pattern, mc *MatchContext) int {
-	parent := elementParent(node)
+	parent := node.GetParent()
 	if parent == nil {
 		return 0
+	}
+	switch node.(type) {
+	case *goxml.Attribute, goxml.NamespaceNode:
+		return 0 // these have no siblings
 	}
 	siblings := parent.Children()
 	n := 0
 	for _, sib := range siblings {
-		if nodeID(sib) == nodeID(node) {
+		if sib.GetID() == node.GetID() {
 			break
 		}
 		if count.Matches(sib, mc) {
@@ -136,16 +140,25 @@ func countPrecedingSiblings(node goxml.XMLNode, count Pattern, mc *MatchContext)
 func countPrecedingAny(node goxml.XMLNode, count, from Pattern, mc *MatchContext) int {
 	// Collect all nodes in document order up to and including node.
 	var all []goxml.XMLNode
-	targetID := nodeID(node)
+	targetID := node.GetID()
 	found := false
-	collectDocOrder(documentRoot(node), &all, targetID, &found)
+	switch node.(type) {
+	case *goxml.Attribute, goxml.NamespaceNode:
+		// Not a child: it comes directly after its element.
+		if parent := node.GetParent(); parent != nil {
+			collectDocOrder(documentRoot(node), &all, parent.GetID(), &found)
+		}
+		all = append(all, node)
+	default:
+		collectDocOrder(documentRoot(node), &all, targetID, &found)
+	}
 
 	// Count backwards from the node, stopping at from.
 	n := 0
 	// Include the target node itself if it matches.
 	for i := len(all) - 1; i >= 0; i-- {
 		nd := all[i]
-		if from != nil && from.Matches(nd, mc) && nodeID(nd) != targetID {
+		if from != nil && from.Matches(nd, mc) && nd.GetID() != targetID {
 			break
 		}
 		if count.Matches(nd, mc) {
@@ -161,7 +174,7 @@ func collectDocOrder(node goxml.XMLNode, result *[]goxml.XMLNode, targetID int, 
 		return
 	}
 	*result = append(*result, node)
-	if nodeID(node) == targetID {
+	if node.GetID() == targetID {
 		*found = true
 		return
 	}
@@ -173,54 +186,12 @@ func collectDocOrder(node goxml.XMLNode, result *[]goxml.XMLNode, targetID int, 
 	}
 }
 
-// elementParent returns the parent of a node (only works for *Element).
-func elementParent(node goxml.XMLNode) goxml.XMLNode {
-	if elt, ok := node.(*goxml.Element); ok {
-		return elt.Parent
-	}
-	return nil
-}
-
-// documentRoot walks up to the root document node.
+// documentRoot returns the root of the tree that contains node.
 func documentRoot(node goxml.XMLNode) goxml.XMLNode {
-	for {
-		switch n := node.(type) {
-		case *goxml.XMLDocument:
-			return n
-		case *goxml.Element:
-			if n.Parent != nil {
-				node = n.Parent
-				continue
-			}
-			return n
-		case *goxml.Attribute:
-			if n.Parent != nil {
-				node = n.Parent
-				continue
-			}
-			return n
-		default:
-			return node
-		}
+	for parent := node.GetParent(); parent != nil; parent = node.GetParent() {
+		node = parent
 	}
-}
-
-// nodeID returns the ID of a node for identity comparison.
-func nodeID(node goxml.XMLNode) int {
-	switch n := node.(type) {
-	case *goxml.XMLDocument:
-		return n.ID
-	case *goxml.Element:
-		return n.ID
-	case goxml.CharData:
-		return n.ID
-	case goxml.Comment:
-		return n.ID
-	case goxml.ProcInst:
-		return n.ID
-	default:
-		return -1
-	}
+	return node
 }
 
 // --------------------------------------------------------------------------

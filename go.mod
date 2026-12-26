@@ -12,3 +12,5 @@ require (
 require golang.org/x/net v0.57.0 // indirect
 
 replace github.com/speedata/goxpath => ../goxpath
+
+replace github.com/speedata/goxml => ../goxml

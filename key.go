@@ -170,7 +170,6 @@ func (tc *TransformContext) registerKeyFunction(ss *Stylesheet) {
 				ctxSeq := xpCtx.GetContextSequence()
 				if len(ctxSeq) > 0 {
 					if node, ok := ctxSeq[0].(goxml.XMLNode); ok {
-						// Text nodes and the like do not know their parent.
 						switch r := documentRoot(node).(type) {
 						case *goxml.XMLDocument, *goxml.Element:
 							docRoot = r

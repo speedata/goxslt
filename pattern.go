@@ -169,14 +169,14 @@ func (p *AncestorQualifiedPattern) Matches(node goxml.XMLNode, ctx *MatchContext
 	if !p.BasePattern.Matches(node, ctx) {
 		return false
 	}
-	parent := parentOf(node)
+	parent := node.GetParent()
 	if parent == nil {
 		return false
 	}
 	if !p.UseAncestor {
 		return p.UpperPattern.Matches(parent, ctx)
 	}
-	for anc := parent; anc != nil; anc = parentOf(anc) {
+	for anc := parent; anc != nil; anc = anc.GetParent() {
 		if p.UpperPattern.Matches(anc, ctx) {
 			return true
 		}
@@ -223,15 +223,25 @@ func (p *PredicatePattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 }
 
 // positionAmongSiblings returns the 1-based position of node among its
-// parent's children that match the given pattern.
+// parent's children (for an attribute: the attributes of the element) that
+// match the given pattern.
 func positionAmongSiblings(node goxml.XMLNode, base Pattern, ctx *MatchContext) int {
-	parent := parentOf(node)
+	parent := node.GetParent()
 	if parent == nil {
 		return 1
 	}
+	siblings := parent.Children()
+	if elt, ok := parent.(*goxml.Element); ok {
+		if _, isAttr := node.(*goxml.Attribute); isAttr {
+			siblings = nil
+			for _, attr := range elt.Attributes() {
+				siblings = append(siblings, attr)
+			}
+		}
+	}
 	nodeID := node.GetID()
 	pos := 0
-	for _, sibling := range parent.Children() {
+	for _, sibling := range siblings {
 		if base.Matches(sibling, ctx) {
 			pos++
 			if sibling.GetID() == nodeID {
@@ -363,14 +373,3 @@ func (p *PINameTest) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 func (p *PINameTest) Fingerprint() string       { return p.Name }
 func (p *PINameTest) MatchesNodeKind() NodeKind { return NodeProcessingInstruction }
 func (p *PINameTest) DefaultPriority() float64  { return 0.0 }
-
-// --------------------------------------------------------------------------
-// Helper
-// --------------------------------------------------------------------------
-
-func parentOf(node goxml.XMLNode) goxml.XMLNode {
-	if elt, ok := node.(*goxml.Element); ok {
-		return elt.Parent
-	}
-	return nil
-}

@@ -85,12 +85,15 @@ func copyNode(n goxml.XMLNode) goxml.XMLNode {
 		return &attr
 	case goxml.CharData:
 		t.ID = 0
+		t.Parent = nil
 		return t
 	case goxml.Comment:
 		t.ID = 0
+		t.Parent = nil
 		return t
 	case goxml.ProcInst:
 		t.ID = 0
+		t.Parent = nil
 		return t
 	}
 	return n
