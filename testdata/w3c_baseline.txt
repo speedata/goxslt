@@ -918,6 +918,7 @@ decl/variable/variable-0105
 decl/variable/variable-0106
 decl/variable/variable-0108
 decl/variable/variable-0109
+decl/variable/variable-0110
 decl/variable/variable-0112
 decl/variable/variable-0115
 decl/variable/variable-0117
@@ -1244,6 +1245,7 @@ expr/expression/expression-0913
 expr/expression/expression-0914
 expr/expression/expression-0915
 expr/expression/expression-0916
+expr/expression/expression-0917
 expr/expression/expression-0918
 expr/expression/expression-0919
 expr/expression/expression-0920
@@ -5028,6 +5030,7 @@ type/namespace/namespace-2101
 type/namespace/namespace-2201
 type/namespace/namespace-2402
 type/namespace/namespace-2601
+type/namespace/namespace-2611
 type/namespace/namespace-2612
 type/namespace/namespace-2701
 type/namespace/namespace-2801
