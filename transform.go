@@ -700,7 +700,10 @@ func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.X
 		return fmt.Errorf("XTDE0560: template recursion depth exceeds %d", maxRecursionDepth)
 	}
 	defer func() { tc.recursionDepth-- }()
-	for _, node := range nodes {
+	prevItem := tc.CurrentItem
+	tc.CurrentItem = nil
+	defer func() { tc.CurrentItem = prevItem }()
+	for i, node := range nodes {
 		rule, err := mode.GetRule(node, tc.MatchCtx)
 		if err != nil {
 			return err
@@ -717,6 +720,8 @@ func (tc *TransformContext) ApplyTemplatesWithParams(mode *Mode, nodes []goxml.X
 			// Create isolated variable scope and set parameters.
 			origCtx := tc.XPath.Ctx
 			newCtx := goxpath.CopyContext(origCtx)
+			newCtx.Pos = i + 1
+			newCtx.SetSize(len(nodes))
 			tc.XPath.Ctx = newCtx
 
 			if err := tc.bindParams(rule.Template.Params, paramValues); err != nil {
@@ -2594,6 +2599,13 @@ func (tc *TransformContext) evalXPath(expr string) (goxpath.Sequence, error) {
 		tc.XPath.Ctx.SetContextSequence(goxpath.Sequence{tc.CurrentNode})
 		tc.XPath.Ctx.SetCurrentItem(tc.CurrentNode)
 	}
+	// The evaluation may change the position and the size.
+	xpCtx := tc.XPath.Ctx
+	pos, size := xpCtx.Pos, xpCtx.Size()
+	defer func() {
+		xpCtx.Pos = pos
+		xpCtx.SetSize(size)
+	}()
 	return tc.XPath.Evaluate(expr)
 }
 
