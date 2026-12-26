@@ -62,7 +62,7 @@ func TestSortContent(t *testing.T) {
 			style := sortStylesheet(tc.decls, tc.body)
 			want := "<out>" + tc.want + "</out>"
 			if jar := os.Getenv("SAXON_JAR"); jar != "" {
-				checkSaxon(t, jar, style, want)
+				checkSaxon(t, jar, style, sortSource, want)
 			}
 			if result := runXSLT(t, sortSource, style); !strings.Contains(result, want) {
 				t.Errorf("missing %s in %s", want, result)
@@ -71,11 +71,12 @@ func TestSortContent(t *testing.T) {
 	}
 }
 
-func checkSaxon(t *testing.T, jar, style, want string) {
+// checkSaxon checks that the output of Saxon contains want.
+func checkSaxon(t *testing.T, jar, style, source, want string) {
 	t.Helper()
 	dir := t.TempDir()
 	writeFile(t, dir, "s.xsl", style)
-	writeFile(t, dir, "s.xml", sortSource)
+	writeFile(t, dir, "s.xml", source)
 	out, err := exec.Command("java", "-cp", jar, "net.sf.saxon.Transform", "-s:"+filepath.Join(dir, "s.xml"), "-xsl:"+filepath.Join(dir, "s.xsl")).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), want) {
 		t.Errorf("Saxon: want %s, got %s (%v)", want, out, err)

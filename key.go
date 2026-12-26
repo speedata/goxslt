@@ -95,6 +95,7 @@ func (tc *TransformContext) buildKeyIndexFrom(keyName string, root goxml.XMLNode
 			continue
 		}
 		walkNodes(root, func(node goxml.XMLNode) {
+			tc.XPath.Ctx.DefaultCollation = kd.DefaultCollation
 			if !kd.Match.Matches(node, tc.MatchCtx) {
 				return
 			}
@@ -115,7 +116,7 @@ func (tc *TransformContext) buildKeyIndexFrom(keyName string, root goxml.XMLNode
 
 // keyValue evaluates the key value for the current node.
 func (tc *TransformContext) keyValue(kd *KeyDefinition) (value goxpath.Sequence, err error) {
-	err = tc.withBaseURI(kd.BaseURI, func() error {
+	err = tc.withStaticContext(kd.BaseURI, kd.DefaultCollation, func() error {
 		if kd.Use != "" {
 			value, err = tc.evalXPath(kd.Use)
 		} else {

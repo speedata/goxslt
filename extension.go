@@ -67,7 +67,7 @@ func compileExtensionElement(elt *goxml.Element, expandText bool, namespaces map
 		if err != nil {
 			return nil, err
 		}
-		fallback = append(fallback, children...)
+		fallback = append(fallback, inDefaultCollation(c, children)...)
 	}
 	if !found {
 		name := elt.Name

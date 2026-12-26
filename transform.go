@@ -415,7 +415,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		xp.Ctx.Store["baseURI"] = ss.BaseURI
 	}
 
-	matchCtx := &MatchContext{Namespaces: make(map[string]string)}
+	matchCtx := &MatchContext{Namespaces: make(map[string]string), xpath: xp}
 
 	tc := &TransformContext{
 		MatchCtx:           matchCtx,
@@ -474,7 +474,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	// Process global params and variables in declaration order so that
 	// a param default can reference a preceding variable and vice versa.
 	for _, decl := range ss.GlobalDecls {
-		if err := tc.withBaseURI(decl.BaseURI, func() error { return tc.evalGlobalDecl(decl, opts) }); err != nil {
+		if err := tc.withStaticContext(decl.BaseURI, decl.DefaultCollation, func() error { return tc.evalGlobalDecl(decl, opts) }); err != nil {
 			return nil, err
 		}
 	}
@@ -593,7 +593,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 				return nil, missingParamError("XTDE0060", p.Name)
 			}
 		}
-		if err := tc.bindParams(tmpl.Params, nil); err != nil {
+		if err := tc.bindTemplateParams(tmpl, nil); err != nil {
 			return nil, err
 		}
 		if err := tc.ExecuteTemplate(tmpl); err != nil {
@@ -702,7 +702,7 @@ func (tc *TransformContext) applyTemplate(mode *Mode, item goxpath.Item, pos, si
 			return err
 		}
 	} else {
-		rule = mode.bestItemRule(func(r *Rule) bool { return tc.matchesItem(r.pattern, item) })
+		rule = mode.bestItemRule(func(r *Rule) bool { return tc.ruleMatchesItem(r, item) })
 	}
 	if rule == nil {
 		defer tc.setFocus(item, pos, size)()
@@ -714,11 +714,21 @@ func (tc *TransformContext) applyTemplate(mode *Mode, item goxpath.Item, pos, si
 	tc.XPath.Ctx = goxpath.CopyContext(origCtx)
 	defer func() { tc.XPath.Ctx, tc.CurrentRule = origCtx, prevRule }()
 	defer tc.setFocus(item, pos, size)()
-	if err := tc.bindParams(rule.Template.Params, paramValues); err != nil {
+	if err := tc.bindTemplateParams(rule.Template, paramValues); err != nil {
 		return err
 	}
 	tc.CurrentRule = rule
 	return tc.ExecuteTemplate(rule.Template)
+}
+
+// ruleMatchesItem reports whether the rule matches an item that is not a node.
+func (tc *TransformContext) ruleMatchesItem(r *Rule, item goxpath.Item) bool {
+	var matched bool
+	_ = tc.withStaticContext("", r.Template.DefaultCollation, func() error {
+		matched = tc.matchesItem(r.pattern, item)
+		return nil
+	})
+	return matched
 }
 
 // currentItem returns the context item, a node or another item.
@@ -734,7 +744,7 @@ func (tc *TransformContext) currentItem() goxpath.Item {
 func (tc *TransformContext) bestRule(eligible func(*Rule) bool) *Rule {
 	if item := tc.CurrentItem; item != nil {
 		return tc.CurrentMode.bestItemRule(func(r *Rule) bool {
-			return eligible(r) && tc.matchesItem(r.pattern, item)
+			return eligible(r) && tc.ruleMatchesItem(r, item)
 		})
 	}
 	return tc.CurrentMode.bestRule(tc.CurrentNode, tc.MatchCtx, eligible)
@@ -783,7 +793,7 @@ func (tc *TransformContext) ExecuteTemplate(tmpl *TemplateBody) error {
 }
 
 func (tc *TransformContext) executeBody(tmpl *TemplateBody) error {
-	return tc.withBaseURI(tmpl.BaseURI, func() error {
+	return tc.withStaticContext(tmpl.BaseURI, tmpl.DefaultCollation, func() error {
 		for _, instr := range tmpl.Instructions {
 			if err := instr.Execute(tc); err != nil {
 				return err
@@ -992,7 +1002,7 @@ func (ctx *TransformContext) applyRule(rule *Rule, withParams []XSLWithParam) er
 	origCtx := ctx.XPath.Ctx
 	ctx.XPath.Ctx = goxpath.CopyContext(origCtx)
 	defer func() { ctx.XPath.Ctx = origCtx }()
-	if err := ctx.bindParams(rule.Template.Params, paramValues); err != nil {
+	if err := ctx.bindTemplateParams(rule.Template, paramValues); err != nil {
 		return err
 	}
 
@@ -1215,7 +1225,11 @@ func (instr *XSLIf) Execute(ctx *TransformContext) error {
 
 func (instr *XSLChoose) Execute(ctx *TransformContext) error {
 	for _, when := range instr.When {
-		result, err := ctx.evalXPath(when.Test)
+		var result goxpath.Sequence
+		err := ctx.withStaticContext("", when.DefaultCollation, func() (err error) {
+			result, err = ctx.evalXPath(when.Test)
+			return err
+		})
 		if err != nil {
 			return fmt.Errorf("xsl:when test='%s': %w", when.Test, err)
 		}
@@ -1224,12 +1238,9 @@ func (instr *XSLChoose) Execute(ctx *TransformContext) error {
 			return err
 		}
 		if boolVal {
-			for _, child := range when.Children {
-				if err := child.Execute(ctx); err != nil {
-					return err
-				}
-			}
-			return nil
+			return ctx.withStaticContext("", when.DefaultCollation, func() error {
+				return ctx.executeAll(when.Children)
+			})
 		}
 	}
 	// No xsl:when matched → execute xsl:otherwise if present.
@@ -1800,7 +1811,7 @@ func (instr *XSLTry) Execute(ctx *TransformContext) error {
 	// Find matching catch clause.
 	for _, catch := range instr.Catches {
 		if catch.Errors == "*" || catchMatchesError(catch.Errors, tryErr) {
-			return catch.execute(ctx)
+			return ctx.withStaticContext("", catch.DefaultCollation, func() error { return catch.execute(ctx) })
 		}
 	}
 
@@ -2057,7 +2068,7 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 	ctx.XPath.Ctx = newCtx
 
 	// Set template parameters: with-param overrides, then defaults.
-	if err := ctx.bindParams(tmpl.Params, paramValues); err != nil {
+	if err := ctx.bindTemplateParams(tmpl, paramValues); err != nil {
 		ctx.XPath.Ctx = origCtx
 		return err
 	}
@@ -2154,7 +2165,8 @@ func (c asciiCaseOrderCollation) SubstringAfter(s, sub string) string {
 //     the only locale-free way to honor @case-order, since the underlying
 //     x/text/collate caseFirst extension is not honored in practice.
 //  3. otherwise, if @lang is set, a UCA collation URI is synthesized.
-//  4. otherwise the static default collation of the XPath context is used.
+//  4. otherwise the codepoint collation is used. The default-collation attribute
+//     does not affect xsl:sort (XSLT 3.0 §3.7.1).
 func resolveSortCollation(tc *TransformContext, sk SortKey, caseOrder string) (goxpath.Collation, error) {
 	if sk.Collation != "" {
 		return goxpath.ResolveCollation(sk.Collation)
@@ -2165,7 +2177,7 @@ func resolveSortCollation(tc *TransformContext, sk SortKey, caseOrder string) (g
 	if sk.Lang != "" {
 		return goxpath.ResolveCollation(goxpath.UCACollationURI + "?lang=" + sk.Lang)
 	}
-	return tc.XPath.Ctx.Collation(), nil
+	return goxpath.CodepointCollation(), nil
 }
 
 // evalBinding evaluates the value of a variable-binding element (xsl:variable,
@@ -2202,8 +2214,29 @@ func (ctx *TransformContext) evalBinding(sel string, children []Instruction, as 
 	return val, nil
 }
 
+// evalBindingIn is like evalBinding, with the default collation coll unless it
+// is nil.
+func (ctx *TransformContext) evalBindingIn(coll goxpath.Collation, sel string, children []Instruction, as *SequenceType, code string) (val goxpath.Sequence, err error) {
+	err = ctx.withStaticContext("", coll, func() error {
+		val, err = ctx.evalBinding(sel, children, as, code)
+		return err
+	})
+	return val, err
+}
+
 func missingParamError(code, name string) error {
 	return fmt.Errorf("%s: no value for the required parameter $%s", code, name)
+}
+
+// bindTemplateParams binds the parameters of a template. The defaults have the
+// static context of the template, not that of the caller.
+func (ctx *TransformContext) bindTemplateParams(tmpl *TemplateBody, values map[string]goxpath.Sequence) error {
+	if len(tmpl.Params) == 0 {
+		return nil
+	}
+	return ctx.withStaticContext(tmpl.BaseURI, tmpl.DefaultCollation, func() error {
+		return ctx.bindParams(tmpl.Params, values)
+	})
 }
 
 // bindParams sets the declared parameters in the current scope: to the
@@ -2225,7 +2258,7 @@ func (ctx *TransformContext) bindParams(params []TemplateParam, values map[strin
 				// allow it, the parameter is required.
 				code = "XTDE0700"
 			}
-			val, err = ctx.evalBinding(p.Select, p.Children, p.As, code)
+			val, err = ctx.evalBindingIn(p.DefaultCollation, p.Select, p.Children, p.As, code)
 		} else if p.As != nil {
 			val, err = coerceSequence(p.As, val, "XTTE0590")
 		}
@@ -2274,6 +2307,9 @@ func (tc *TransformContext) sortItems(items goxpath.Sequence, sorts []SortKey) (
 // sortKeyValue evaluates the select attribute or the content of an xsl:sort
 // for the current item.
 func (tc *TransformContext) sortKeyValue(sk *SortKey) (goxpath.Sequence, error) {
+	if sk.DefaultCollation != nil {
+		tc.XPath.Ctx.DefaultCollation = sk.DefaultCollation // sortOrder made a copy of the context
+	}
 	if sk.Select == "" {
 		value, err := tc.evalSequence(sk.Children)
 		if err != nil {

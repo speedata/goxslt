@@ -101,8 +101,9 @@ type XSLChoose struct {
 
 // XSLWhen is a single branch inside xsl:choose.
 type XSLWhen struct {
-	Test     string        // XPath boolean expression
-	Children []Instruction // body to execute if test is true
+	Test             string            // XPath boolean expression
+	Children         []Instruction     // body to execute if test is true
+	DefaultCollation goxpath.Collation // from default-collation, nil without the attribute
 }
 
 // XSLVariable binds a variable in the current scope.
@@ -140,11 +141,12 @@ type XSLCallTemplate struct {
 
 // XSLWithParam passes a parameter to a called template.
 type XSLWithParam struct {
-	Name     string
-	Select   string
-	Children []Instruction
-	As       *SequenceType // optional type declaration (as attribute)
-	Tunnel   string        // expanded name of a tunnel parameter, otherwise ""
+	Name             string
+	Select           string
+	Children         []Instruction
+	As               *SequenceType     // optional type declaration (as attribute)
+	Tunnel           string            // expanded name of a tunnel parameter, otherwise ""
+	DefaultCollation goxpath.Collation // from default-collation, nil without the attribute
 }
 
 // XSLNextMatch finds the next matching template rule (lower priority/precedence)
@@ -166,15 +168,16 @@ type XSLSequence struct {
 
 // SortKey defines a sort criterion for xsl:sort.
 type SortKey struct {
-	Select           string        // XPath expression; "." without select and content
-	Children         []Instruction // content, used if Select is empty
-	Order            AVT           // "ascending" (default) or "descending"
-	DataType         AVT           // "text" (default) or "number"
-	DataTypeExplicit bool          // true if data-type was explicitly set in the stylesheet
-	Lang             string        // language tag for collation (e.g. "en", "de")
-	CaseOrder        AVT           // "upper-first" or "lower-first"
-	Stable           string        // "yes" or "no"
-	Collation        string        // collation URI
+	Select           string            // XPath expression; "." without select and content
+	Children         []Instruction     // content, used if Select is empty
+	Order            AVT               // "ascending" (default) or "descending"
+	DataType         AVT               // "text" (default) or "number"
+	DataTypeExplicit bool              // true if data-type was explicitly set in the stylesheet
+	Lang             string            // language tag for collation (e.g. "en", "de")
+	CaseOrder        AVT               // "upper-first" or "lower-first"
+	Stable           string            // "yes" or "no"
+	Collation        string            // collation URI
+	DefaultCollation goxpath.Collation // for the sort key, from default-collation, nil without the attribute
 }
 
 // XSLPerformSort sorts a sequence and writes it to the result tree.
@@ -290,9 +293,10 @@ type XSLTry struct {
 
 // XSLCatch handles errors caught by xsl:try.
 type XSLCatch struct {
-	Errors   string        // space-separated error QNames or "*" (default: "*")
-	Children []Instruction // catch body
-	Select   string        // optional select expression
+	Errors           string            // space-separated error QNames or "*" (default: "*")
+	Children         []Instruction     // catch body
+	Select           string            // optional select expression
+	DefaultCollation goxpath.Collation // from default-collation, nil without the attribute
 }
 
 // XSLWherePopulated evaluates its content and drops the items that are
@@ -304,15 +308,17 @@ type XSLWherePopulated struct {
 // XSLOnEmpty supplies the result of its sequence constructor if the other
 // instructions produce only vacuous items (§8.4). See XSLConditionalContent.
 type XSLOnEmpty struct {
-	Select   string
-	Children []Instruction
+	Select           string
+	Children         []Instruction
+	DefaultCollation goxpath.Collation // from default-collation, nil without the attribute
 }
 
 // XSLOnNonEmpty contributes to the result only if the other instructions
 // produce a non-vacuous item (§8.5). See XSLConditionalContent.
 type XSLOnNonEmpty struct {
-	Select   string
-	Children []Instruction
+	Select           string
+	Children         []Instruction
+	DefaultCollation goxpath.Collation // from default-collation, nil without the attribute
 }
 
 // XSLDocument represents xsl:document, which constructs a document node.
@@ -352,6 +358,7 @@ type KeyDefinition struct {
 	Composite           bool              // composite="yes" means the key value is a sequence
 	Collation           goxpath.Collation // collation for strings
 	BaseURI             string            // static base URI of the declaration
+	DefaultCollation    goxpath.Collation // default collation of the declaration
 	BackwardsCompatible bool              // effective version below 2.0: key values are compared as strings
 }
 

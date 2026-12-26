@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/speedata/goxml"
+	"github.com/speedata/goxpath"
 )
 
 // NodeKind identifies the type of an XML node.
@@ -63,6 +64,7 @@ type MatchContext struct {
 	Namespaces        map[string]string
 	XPathEval         func(expr string, node goxml.XMLNode) (bool, error)
 	XPathEvalSequence func(expr string, node goxml.XMLNode) ([]any, error)
+	xpath             *goxpath.Parser // used by XPathEval, nil outside of a transformation
 	KeyLookup         func(keyName, valueExpr string, ns map[string]string) []goxml.XMLNode
 }
 
@@ -84,12 +86,21 @@ type Rule struct {
 	next          *Rule   // linked list within a ruleChain
 }
 
-// Matches tests whether this rule's pattern matches the given node.
+// Matches tests whether this rule's pattern matches the given node. The
+// pattern has the default collation of its template.
 func (r *Rule) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 	if r.alwaysMatches {
 		return true
 	}
-	return r.pattern.Matches(node, ctx)
+	if ctx == nil || ctx.xpath == nil {
+		return r.pattern.Matches(node, ctx)
+	}
+	xpCtx := ctx.xpath.Ctx
+	saved := xpCtx.DefaultCollation
+	xpCtx.DefaultCollation = r.Template.DefaultCollation
+	matched := r.pattern.Matches(node, ctx)
+	xpCtx.DefaultCollation = saved
+	return matched
 }
 
 func (r *Rule) compareRank(other *Rule) int {
@@ -117,23 +128,25 @@ func (r *Rule) compareComputedRank(other *Rule) int {
 
 // TemplateParam is a declared parameter on a named template.
 type TemplateParam struct {
-	Name     string
-	Select   string
-	Children []Instruction
-	As       *SequenceType // optional type declaration (as attribute)
-	Tunnel   string        // expanded name of a tunnel parameter, otherwise ""
-	Required bool          // required="yes"
+	Name             string
+	Select           string
+	Children         []Instruction
+	As               *SequenceType     // optional type declaration (as attribute)
+	Tunnel           string            // expanded name of a tunnel parameter, otherwise ""
+	Required         bool              // required="yes"
+	DefaultCollation goxpath.Collation // from default-collation, nil without the attribute
 }
 
 // TemplateBody represents the body of an xsl:template.
 type TemplateBody struct {
-	Name         string          // optional template name
-	Params       []TemplateParam // declared xsl:param elements
-	Instructions []Instruction   // compiled instruction tree (after params)
-	As           *SequenceType   // optional return type declaration (as attribute)
-	BaseURI      string          // static base URI of the declaration
-	label        string          // name or match attribute, for error messages
-	importsFrom  int             // lowest precedence of the modules that the declaring module imports
+	Name             string            // optional template name
+	Params           []TemplateParam   // declared xsl:param elements
+	Instructions     []Instruction     // compiled instruction tree (after params)
+	As               *SequenceType     // optional return type declaration (as attribute)
+	BaseURI          string            // static base URI of the declaration
+	DefaultCollation goxpath.Collation // default collation of the declaration
+	label            string            // name or match attribute, for error messages
+	importsFrom      int               // lowest precedence of the modules that the declaring module imports
 }
 
 // --------------------------------------------------------------------------

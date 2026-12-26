@@ -135,7 +135,7 @@ func preservesSpace(elt *goxml.Element) bool {
 }
 
 // prepareAttributes evaluates the use-when attribute of elt and, unless it
-// excludes elt, the shadow attributes. It returns the value of use-when.
+// excludes elt, the shadow attributes and default-collation. It returns the value of use-when.
 func (cc *compileContext) prepareAttributes(elt *goxml.Element) (bool, error) {
 	isUseWhen := func(name string) bool { return name == "use-when" }
 	if err := cc.expandShadows(elt, isUseWhen); err != nil {
@@ -145,7 +145,10 @@ func (cc *compileContext) prepareAttributes(elt *goxml.Element) (bool, error) {
 	if err != nil || !include {
 		return false, err
 	}
-	return true, cc.expandShadows(elt, func(name string) bool { return !isUseWhen(name) })
+	if err := cc.expandShadows(elt, func(name string) bool { return !isUseWhen(name) }); err != nil {
+		return false, err
+	}
+	return true, cc.prepareDefaultCollation(elt)
 }
 
 // expandShadows evaluates the shadow attributes of the XSLT element elt (XSLT
