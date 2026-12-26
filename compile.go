@@ -211,11 +211,23 @@ func dropOverriddenDecls(ss *Stylesheet) {
 // This handles cases like <xsl:variable name="e6" select="20 to $limit"/>
 // declared before <xsl:param name="limit" select="29"/>.
 func sortGlobalDecls(ss *Stylesheet) {
-	decls := ss.GlobalDecls
-	n := len(decls)
-	if n <= 1 {
-		return
+	// The references in the content are found by their name only, so a local
+	// variable can look like a global one. If that results in a cycle, only the
+	// select expressions count.
+	sorted, ok := sortedDecls(ss.GlobalDecls, func(d GlobalDecl) string { return declSelect(d) + "\n" + d.content })
+	if !ok {
+		sorted, ok = sortedDecls(ss.GlobalDecls, declSelect)
 	}
+	if ok {
+		ss.GlobalDecls = sorted
+	}
+	// Otherwise keep the original order and let the runtime report the error.
+}
+
+// sortedDecls returns decls in an order in which each declaration comes after
+// those that its expressions refer to. It returns false if there is a cycle.
+func sortedDecls(decls []GlobalDecl, expressions func(GlobalDecl) string) ([]GlobalDecl, bool) {
+	n := len(decls)
 
 	// Build name → index map.
 	nameIdx := make(map[string]int, n)
@@ -227,12 +239,12 @@ func sortGlobalDecls(ss *Stylesheet) {
 	deps := make([]map[int]bool, n)
 	for i, d := range decls {
 		deps[i] = make(map[int]bool)
-		sel := declSelect(d)
-		if sel == "" {
+		exprs := expressions(d)
+		if !strings.Contains(exprs, "$") {
 			continue
 		}
 		for name, j := range nameIdx {
-			if j != i && exprReferencesVar(sel, name) {
+			if j != i && exprReferencesVar(exprs, name) {
 				deps[i][j] = true
 			}
 		}
@@ -272,11 +284,31 @@ func sortGlobalDecls(ss *Stylesheet) {
 		}
 	}
 
-	if len(sorted) == n {
-		ss.GlobalDecls = sorted
+	return sorted, len(sorted) == n
+}
+
+// contentExpressions returns the attribute values and text nodes in the content
+// of a global declaration, that is all places where a variable can be used.
+func contentExpressions(elt *goxml.Element) string {
+	var sb strings.Builder
+	var collect func(*goxml.Element)
+	collect = func(e *goxml.Element) {
+		for _, child := range e.Children() {
+			switch c := child.(type) {
+			case *goxml.Element:
+				for _, attr := range c.Attributes() {
+					sb.WriteString(attr.Value)
+					sb.WriteByte('\n')
+				}
+				collect(c)
+			case goxml.CharData:
+				sb.WriteString(c.Contents)
+				sb.WriteByte('\n')
+			}
+		}
 	}
-	// If len(sorted) < n there's a cycle; keep original order and let
-	// the runtime report the error.
+	collect(elt)
+	return sb.String()
 }
 
 func declName(d GlobalDecl) string {
@@ -493,7 +525,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return err
 			}
 			cc.ss.GlobalParams = append(cc.ss.GlobalParams, p)
-			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt)})
+			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt), content: contentExpressions(elt)})
 			cc.markStatic(elt, &cc.ss.GlobalDecls[len(cc.ss.GlobalDecls)-1])
 		case "variable":
 			v, err := compileVariable(elt)
@@ -505,7 +537,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return fmt.Errorf("XPST0008: global variable $%s references itself in its own definition (line %d)", v.Name, elt.Line)
 			}
 			cc.ss.GlobalVars = append(cc.ss.GlobalVars, *v)
-			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt)})
+			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt), content: contentExpressions(elt)})
 			cc.markStatic(elt, &cc.ss.GlobalDecls[len(cc.ss.GlobalDecls)-1])
 		case "key":
 			name := attrValue(elt, "name")
@@ -689,6 +721,7 @@ type GlobalDecl struct {
 	DefaultCollation goxpath.Collation // default collation of the declaration
 	Static           bool              // static="yes": Value has been computed during compilation
 	Value            goxpath.Sequence
+	content          string // see contentExpressions
 }
 
 func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
