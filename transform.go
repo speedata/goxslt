@@ -2378,7 +2378,13 @@ func (ctx *TransformContext) bindParams(params []TemplateParam, values map[strin
 			return missingParamError("XTDE0700", p.Name)
 		}
 		if !ok {
-			val, err = ctx.evalBinding(p.Select, p.Children, p.As, "XTTE0600")
+			code := "XTTE0600"
+			if p.Select == "" && len(p.Children) == 0 {
+				// The default is the empty sequence. If the type does not
+				// allow it, the parameter is required.
+				code = "XTDE0700"
+			}
+			val, err = ctx.evalBinding(p.Select, p.Children, p.As, code)
 		} else if p.As != nil {
 			val, err = coerceSequence(p.As, val, "XTTE0590")
 		}

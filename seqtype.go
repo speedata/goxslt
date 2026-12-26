@@ -2,9 +2,7 @@ package goxslt
 
 import (
 	"fmt"
-	"math"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/speedata/goxml"
@@ -18,13 +16,9 @@ const (
 	ItemTypeItem    ItemType = iota // item()
 	ItemTypeNode                    // node()
 	ItemTypeElement                 // element()
-	ItemTypeString                  // xs:string
-	ItemTypeInteger                 // xs:integer
-	ItemTypeDouble                  // xs:double
-	ItemTypeBoolean                 // xs:boolean
 	ItemTypeMap                     // map(*)
 	ItemTypeArray                   // array(*)
-	ItemTypeAtomic                  // all other atomic types
+	ItemTypeAtomic                  // atomic types such as xs:string
 )
 
 // Cardinality specifies how many items are expected.
@@ -157,18 +151,7 @@ func (st *SequenceType) setAtomicType(name string, namespaces map[string]string)
 	if st.atomic == nil {
 		return fmt.Errorf("XPST0051: unknown type %s", name)
 	}
-	switch local {
-	case "string":
-		st.Item = ItemTypeString
-	case "integer":
-		st.Item = ItemTypeInteger
-	case "double":
-		st.Item = ItemTypeDouble
-	case "boolean":
-		st.Item = ItemTypeBoolean
-	default:
-		st.Item = ItemTypeAtomic
-	}
+	st.Item = ItemTypeAtomic
 	return nil
 }
 
@@ -328,16 +311,6 @@ func expandedName(ns, local string) string {
 	return "Q{" + ns + "}" + local
 }
 
-// atomicZeroValue returns the zero value for string types.
-// Only xs:string gets a zero value ("") since empty output from xsl:value-of
-// is a common pattern in XSLT stylesheets with as="xs:string" functions.
-func atomicZeroValue(typ ItemType) (any, bool) {
-	if typ == ItemTypeString {
-		return "", true
-	}
-	return nil, false
-}
-
 // coerceSequence validates and coerces a sequence to match the declared type.
 // It returns the coerced sequence or an error with the given code if the value
 // cannot be converted.
@@ -380,12 +353,6 @@ func (st *SequenceType) coerce(seq goxpath.Sequence) (goxpath.Sequence, error) {
 	switch st.Cardinality {
 	case CardOne:
 		if n == 0 {
-			// For atomic types, supply the zero value instead of erroring.
-			// This matches common XSLT stylesheet patterns where a function
-			// body may produce no output (e.g. xsl:value-of with empty select).
-			if zv, ok := atomicZeroValue(st.Item); ok {
-				return goxpath.Sequence{zv}, nil
-			}
 			return nil, fmt.Errorf("expected exactly 1 item, got 0")
 		}
 		if n != 1 {
@@ -424,29 +391,7 @@ func (st *SequenceType) coerce(seq goxpath.Sequence) (goxpath.Sequence, error) {
 }
 
 func (st *SequenceType) coerceItem(item any) (any, error) {
-	typ := st.Item
-	if _, ok := item.(goxml.XMLNode); ok {
-		switch typ {
-		case ItemTypeInteger, ItemTypeDouble, ItemTypeBoolean:
-			// The function conversion rules atomize the node.
-			item = strings.TrimSpace(goxpath.ItemStringvalue(item))
-		}
-	}
-	switch typ {
-	case ItemTypeInteger, ItemTypeDouble, ItemTypeBoolean:
-		switch v := item.(type) {
-		case goxpath.XSString:
-			item = v.V
-		case goxpath.XSUntypedAtomic:
-			item = string(v)
-		case goxpath.XSDecimal:
-			// A fraction does not get lost silently.
-			if f := float64(v); typ != ItemTypeInteger || f == math.Trunc(f) {
-				item = f
-			}
-		}
-	}
-	switch typ {
+	switch st.Item {
 	case ItemTypeItem, ItemTypeAtomic: // atomic types: see coerce
 		return item, nil
 
@@ -455,18 +400,6 @@ func (st *SequenceType) coerceItem(item any) (any, error) {
 			return item, nil
 		}
 		return nil, fmt.Errorf("expected %s, got %s", st.text, describeItem(item))
-
-	case ItemTypeString:
-		return coerceString(item)
-
-	case ItemTypeInteger:
-		return coerceInteger(item)
-
-	case ItemTypeDouble:
-		return coerceDouble(item)
-
-	case ItemTypeBoolean:
-		return coerceBoolean(item)
 
 	case ItemTypeMap:
 		if _, ok := item.(*goxpath.XPathMap); ok {
@@ -481,123 +414,6 @@ func (st *SequenceType) coerceItem(item any) (any, error) {
 		return nil, fmt.Errorf("expected array(*), got %T", item)
 
 	default:
-		return nil, fmt.Errorf("unknown item type %d", typ)
+		return nil, fmt.Errorf("unknown item type %d", st.Item)
 	}
-}
-
-func coerceString(item any) (any, error) {
-	switch v := item.(type) {
-	case string:
-		return v, nil
-	case float64:
-		if v == math.Trunc(v) && !math.IsInf(v, 0) && !math.IsNaN(v) {
-			return strconv.FormatInt(int64(v), 10), nil
-		}
-		return strconv.FormatFloat(v, 'g', -1, 64), nil
-	case int:
-		return strconv.Itoa(v), nil
-	case bool:
-		if v {
-			return "true", nil
-		}
-		return "false", nil
-	case goxml.XMLNode:
-		sv, err := goxpath.StringValue(goxpath.Sequence{item})
-		if err != nil {
-			return nil, err
-		}
-		return sv, nil
-	default:
-		return goxpath.ItemStringvalue(item), nil
-	}
-}
-
-func coerceInteger(item any) (any, error) {
-	switch v := item.(type) {
-	case int:
-		return v, nil
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return nil, fmt.Errorf("cannot convert %v to xs:integer", v)
-		}
-		return int(v), nil
-	case goxpath.XSInteger:
-		return v.V, nil
-	case goxpath.XSDouble:
-		return int(v), nil
-	case goxpath.XSFloat:
-		return int(v), nil
-	case string:
-		return parseStringAsInteger(v)
-	case bool:
-		if v {
-			return 1, nil
-		}
-		return 0, nil
-	default:
-		return nil, fmt.Errorf("cannot convert %T to xs:integer", item)
-	}
-}
-
-func parseStringAsInteger(s string) (any, error) {
-	s = strings.TrimSpace(s)
-	if i, err := strconv.Atoi(s); err == nil {
-		return i, nil
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return nil, fmt.Errorf("cannot convert %q to xs:integer", s)
-	}
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return nil, fmt.Errorf("cannot convert %q to xs:integer", s)
-	}
-	return int(f), nil
-}
-
-func coerceDouble(item any) (any, error) {
-	switch v := item.(type) {
-	case float64:
-		return v, nil
-	case int:
-		return float64(v), nil
-	case goxpath.XSDouble:
-		return float64(v), nil
-	case goxpath.XSFloat:
-		return float64(v), nil
-	case goxpath.XSInteger:
-		return float64(v.V), nil
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil {
-			return nil, fmt.Errorf("cannot convert %q to xs:double", v)
-		}
-		return f, nil
-	case bool:
-		if v {
-			return 1.0, nil
-		}
-		return 0.0, nil
-	default:
-		return nil, fmt.Errorf("cannot convert %T to xs:double", item)
-	}
-}
-
-func coerceBoolean(item any) (any, error) {
-	// Strings are cast by their lexical form.
-	if text, ok := item.(string); ok {
-		switch strings.TrimSpace(text) {
-		case "true", "1":
-			return true, nil
-		case "false", "0":
-			return false, nil
-		default:
-			return nil, fmt.Errorf("cannot convert %q to xs:boolean", text)
-		}
-	}
-	// Use goxpath.BooleanValue for single-item sequences.
-	b, err := goxpath.BooleanValue(goxpath.Sequence{item})
-	if err != nil {
-		return nil, fmt.Errorf("cannot convert %T to xs:boolean", item)
-	}
-	return b, nil
 }

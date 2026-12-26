@@ -145,7 +145,20 @@ func TestSequenceTypeOfAtomics(t *testing.T) {
 		{"function param", `<xsl:function name="q:f"><xsl:param name="p" as="xs:date"/><xsl:sequence select="$p + xs:dayTimeDuration('P1D')"/></xsl:function><xsl:template match="/"><xsl:value-of select="q:f(/doc/@d)"/></xsl:template>`, nil, "2024-03-01"},
 		{"function result", `<xsl:function name="q:f" as="xs:gYear"><xsl:sequence select="1"/></xsl:function><xsl:template match="/"><xsl:value-of select="q:f()"/></xsl:template>`, nil, "XTTE0780"},
 
+		{"string to integer", variable("xs:integer", "'5'", "xs:integer"), nil, "XTTE0570"},
+		{"integer to string", variable("xs:string", "5", "xs:string"), nil, "XTTE0570"},
+		{"integer to boolean", variable("xs:boolean", "1", "xs:boolean"), nil, "XTTE0570"},
+		{"decimal to integer", variable("xs:integer", "round(2.5)", "xs:integer"), nil, "XTTE0570"},
+		{"fraction to integer", variable("xs:integer", "/doc/@f", "xs:integer"), nil, "XTTE0570"},
+		{"negative integer", variable("xs:integer", "-5", "xs:integer"), nil, "-5 true"},
+		{"integer to double", variable("xs:double", "5", "xs:double"), nil, "5 true"},
+		{"empty to string", variable("xs:string", "()", "xs:string"), nil, "XTTE0570"},
+		{"empty text to string", `<xsl:template match="/"><xsl:variable name="v" as="xs:string"><xsl:value-of select="()"/></xsl:variable><xsl:value-of select="$v = ''"/></xsl:template>`, nil, "true"},
+		{"no value", `<xsl:template name="t"><xsl:param name="p" as="xs:string"/></xsl:template><xsl:template match="/"><xsl:call-template name="t"/></xsl:template>`, nil, "XTDE0700"},
+
 		// Strings from the caller count as untyped.
+		{"stylesheet param integer", param("xs:integer"), "7", "true"},
+		{"stylesheet param boolean", param("xs:boolean"), "true", "true"},
 		{"stylesheet param", param("xs:date"), "2024-02-29", "true"},
 		{"stylesheet param token", param("xs:token"), "a", "true"},
 		{"stylesheet param invalid", param("xs:date"), "x", "XTTE0590"},
@@ -156,7 +169,7 @@ func TestSequenceTypeOfAtomics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src, err := goxml.Parse(strings.NewReader(`<doc n="7" d="2024-02-29"/>`))
+		src, err := goxml.Parse(strings.NewReader(`<doc n="7" d="2024-02-29" f="1.5"/>`))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1057,7 +1057,7 @@ func TestFunctionAsString(t *testing.T) {
     <xsl:sequence select="$v"/>
   </xsl:function>
   <xsl:template match="/">
-    <result><xsl:value-of select="f:to-string(42)"/></result>
+    <result><xsl:value-of select="f:to-string(string(42))"/></result>
   </xsl:template>
 </xsl:stylesheet>`)
 	if !strings.Contains(result, "<result>42</result>") {
