@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1411,35 +1410,22 @@ func (instr *XSLAnalyzeString) Execute(ctx *TransformContext) error {
 		return fmt.Errorf("xsl:analyze-string regex: %w", err)
 	}
 
-	// 3. Evaluate flags AVT → Go regex prefix.
-	if len(instr.Flags.Parts) > 0 {
-		flags, err := ctx.evalAVT(instr.Flags)
-		if err != nil {
-			return fmt.Errorf("xsl:analyze-string flags: %w", err)
-		}
-		var prefix strings.Builder
-		for _, ch := range flags {
-			switch ch {
-			case 'i', 's', 'm':
-				prefix.WriteString("(?")
-				prefix.WriteRune(ch)
-				prefix.WriteByte(')')
-			case 'x':
-				// Go's regexp doesn't support x flag; ignore.
-			}
-		}
-		if prefix.Len() > 0 {
-			pattern = prefix.String() + pattern
-		}
-	}
-
-	// 4. Compile regex.
-	re, err := regexp.Compile(pattern)
+	// 3. Evaluate flags AVT and compile the regex.
+	flags, err := ctx.evalAVT(instr.Flags)
 	if err != nil {
-		return fmt.Errorf("xsl:analyze-string regex='%s': %w", pattern, err)
+		return fmt.Errorf("xsl:analyze-string flags: %w", err)
+	}
+	re, err := goxpath.CompileRegex(pattern, flags)
+	if err != nil {
+		code := "XTDE1140"
+		var xpErr *goxpath.XPathError
+		if errors.As(err, &xpErr) && xpErr.Code == "FORX0001" {
+			code = "XTDE1145"
+		}
+		return fmt.Errorf("%s: xsl:analyze-string regex='%s' flags='%s': %w", code, pattern, flags, err)
 	}
 
-	// 5. Find all matches with subgroup positions.
+	// 4. Find all matches with subgroup positions.
 	matches := re.FindAllStringSubmatchIndex(input, -1)
 
 	// Save/restore Store for regex-groups.
@@ -1448,7 +1434,7 @@ func (instr *XSLAnalyzeString) Execute(ctx *TransformContext) error {
 	}
 	prevGroups := ctx.XPath.Ctx.Store["regex-groups"]
 
-	// 6. Build the sequence of segments (alternating non-matching and matching)
+	// 5. Build the sequence of segments (alternating non-matching and matching)
 	// so we can assign correct position()/last() values.
 	type segment struct {
 		text     string
