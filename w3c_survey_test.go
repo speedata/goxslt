@@ -834,7 +834,7 @@ func surveyCheckAssertXML(ax w3cAssertXML, got string, baseDir string) (bool, st
 	if err != nil {
 		return false, "resolve expected: " + err.Error()
 	}
-	if w3cXMLEqual(got, expected, ax.ignoreWhitespace) {
+	if w3cXMLEqual(got, expected, ax) {
 		return true, ""
 	}
 	return false, "xml mismatch"
@@ -869,7 +869,7 @@ func surveyCheckAnyOf(ao w3cAnyOf, got string, baseDir string) (bool, string) {
 		if err != nil {
 			continue
 		}
-		if w3cXMLEqual(got, expected, ax.ignoreWhitespace) {
+		if w3cXMLEqual(got, expected, ax) {
 			return true, ""
 		}
 	}

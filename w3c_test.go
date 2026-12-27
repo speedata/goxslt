@@ -900,6 +900,9 @@ type w3cAssertXML struct {
 	Content string `xml:",chardata"`
 	File    string `xml:"file,attr"`
 
+	// IgnorePrefixes is "true" if other prefixes for the namespaces are allowed.
+	IgnorePrefixes string `xml:"ignore-prefixes,attr"`
+
 	ignoreWhitespace bool // set by w3cMarkWhitespaceInsensitive
 }
 
@@ -1233,7 +1236,7 @@ func w3cCheckAnyOf(t *testing.T, ao w3cAnyOf, got string, baseDir string) {
 		if err != nil {
 			continue
 		}
-		if w3cXMLEqual(got, expected, ax.ignoreWhitespace) {
+		if w3cXMLEqual(got, expected, ax) {
 			return
 		}
 	}
@@ -1374,7 +1377,7 @@ func w3cCheckAssertXML(t *testing.T, ax w3cAssertXML, got string, baseDir string
 	}
 
 	// Compare after stripping the XML declaration and normalizing the body.
-	if !w3cXMLEqual(got, expected, ax.ignoreWhitespace) {
+	if !w3cXMLEqual(got, expected, ax) {
 		gotBody := w3cNormalizeXML(w3cStripXMLDecl(got))
 		expectedBody := w3cNormalizeXML(w3cStripXMLDecl(expected))
 		t.Errorf("XML mismatch\ngot:      %s\nexpected: %s", gotBody, expectedBody)
@@ -1442,15 +1445,18 @@ func w3cNormalizeXML(s string) string {
 	return doc.ToXML()
 }
 
-// w3cXMLEqual compares two serialized results like assert-xml does. With
+// w3cXMLEqual compares two serialized results like the assertion ax does. With
 // ignoreWhitespace it compares them again without whitespace-only text nodes
 // when the trees differ, see w3cWhitespaceInsensitive.
-func w3cXMLEqual(got, expected string, ignoreWhitespace bool) bool {
+func w3cXMLEqual(got, expected string, ax w3cAssertXML) bool {
 	got, expected = w3cStripXMLDecl(got), w3cStripXMLDecl(expected)
 	if w3cNormalizeXML(got) == w3cNormalizeXML(expected) {
 		return true
 	}
-	if !ignoreWhitespace {
+	if ax.IgnorePrefixes == "true" && w3cDeepEqual(got, expected) {
+		return true
+	}
+	if !ax.ignoreWhitespace {
 		return false
 	}
 	g, ok := w3cNormalizeXMLNoWhitespace(got)
@@ -1459,6 +1465,21 @@ func w3cXMLEqual(got, expected string, ignoreWhitespace bool) bool {
 	}
 	e, ok := w3cNormalizeXMLNoWhitespace(expected)
 	return ok && g == e
+}
+
+// w3cDeepEqual compares two documents with fn:deep-equal, which does not
+// consider prefixes.
+func w3cDeepEqual(got, expected string) bool {
+	np := &goxpath.Parser{Ctx: goxpath.NewContext(nil)}
+	for name, s := range map[string]string{"got": got, "expected": expected} {
+		doc, err := goxml.Parse(strings.NewReader(strings.TrimSpace(s)))
+		if err != nil {
+			return false
+		}
+		np.SetVariable(name, goxpath.Sequence{doc})
+	}
+	seq, err := np.Evaluate("deep-equal($got, $expected)")
+	return err == nil && len(seq) == 1 && seq[0] == true
 }
 
 // w3cNormalizeXMLNoWhitespace is w3cNormalizeXML without whitespace-only text
