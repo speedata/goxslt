@@ -6,7 +6,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -819,7 +818,7 @@ type w3cTestCase struct {
 	Dependencies *w3cDependencies `xml:"http://www.w3.org/2012/10/xslt-test-catalog dependencies"`
 	Environment  w3cEnvRef        `xml:"http://www.w3.org/2012/10/xslt-test-catalog environment"`
 	Test         w3cTest          `xml:"http://www.w3.org/2012/10/xslt-test-catalog test"`
-	Result       w3cResult        `xml:"http://www.w3.org/2012/10/xslt-test-catalog result"`
+	Result       w3cAssertion     `xml:"http://www.w3.org/2012/10/xslt-test-catalog result"`
 }
 
 type w3cEnvRef struct {
@@ -882,28 +881,17 @@ type w3cStylesheet struct {
 	File string `xml:"file,attr"`
 }
 
-type w3cResult struct {
-	AssertXML          []w3cAssertXML          `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert-xml"`
-	Assert             []w3cAssert             `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert"`
-	Error              []w3cError              `xml:"http://www.w3.org/2012/10/xslt-test-catalog error"`
-	AllOf              *w3cAllOf               `xml:"http://www.w3.org/2012/10/xslt-test-catalog all-of"`
-	AnyOf              *w3cAnyOf               `xml:"http://www.w3.org/2012/10/xslt-test-catalog any-of"`
-	AssertStringValue  []w3cAssertString       `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert-string-value"`
-	SerializationMatch []w3cSerializationMatch `xml:"http://www.w3.org/2012/10/xslt-test-catalog serialization-matches"`
-}
-
-type w3cAssert struct {
-	XPath string `xml:",chardata"`
-}
-
-type w3cAssertXML struct {
-	Content string `xml:",chardata"`
-	File    string `xml:"file,attr"`
-
-	// IgnorePrefixes is "true" if other prefixes for the namespaces are allowed.
-	IgnorePrefixes string `xml:"ignore-prefixes,attr"`
-
-	ignoreWhitespace bool // set by w3cMarkWhitespaceInsensitive
+// w3cAssertion is the result element of a test case or an assertion in it.
+type w3cAssertion struct {
+	XMLName        xml.Name
+	Code           string         `xml:"code,attr"`
+	File           string         `xml:"file,attr"`
+	Flags          string         `xml:"flags,attr"`
+	IgnorePrefixes string         `xml:"ignore-prefixes,attr"`
+	Normalize      string         `xml:"normalize-space,attr"`
+	URI            string         `xml:"uri,attr"`
+	Text           string         `xml:",chardata"`
+	Children       []w3cAssertion `xml:",any"`
 }
 
 // w3cWhitespaceInsensitive lists the test cases whose assert-xml contains
@@ -921,65 +909,6 @@ var w3cWhitespaceInsensitive = map[string]bool{
 	"sf-snapshot-0207": true, "sf-snapshot-0208": true, "sf-snapshot-0209": true,
 	"si-iterate-098": true, "namespace-2606": true, "node-1601": true,
 	"type-0114": true,
-}
-
-// w3cMarkWhitespaceInsensitive marks the assert-xml elements of r if the test
-// case is listed in w3cWhitespaceInsensitive.
-func w3cMarkWhitespaceInsensitive(name string, r *w3cResult) {
-	if !w3cWhitespaceInsensitive[name] {
-		return
-	}
-	mark := func(axs []w3cAssertXML) {
-		for i := range axs {
-			axs[i].ignoreWhitespace = true
-		}
-	}
-	mark(r.AssertXML)
-	if r.AnyOf != nil {
-		mark(r.AnyOf.AssertXML)
-	}
-	if r.AllOf != nil {
-		mark(r.AllOf.AssertXML)
-		for _, ao := range r.AllOf.AnyOf {
-			mark(ao.AssertXML)
-		}
-	}
-}
-
-type w3cError struct {
-	Code string `xml:"code,attr"`
-}
-
-type w3cAssertString struct {
-	Value     string `xml:",chardata"`
-	Normalize string `xml:"normalize-space,attr"`
-}
-
-type w3cSerializationMatch struct {
-	Pattern string `xml:",chardata"`
-	Flags   string `xml:"flags,attr"`
-}
-
-type w3cAllOf struct {
-	AssertXML          []w3cAssertXML          `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert-xml"`
-	Assert             []w3cAssert             `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert"`
-	AnyOf              []w3cAnyOf              `xml:"http://www.w3.org/2012/10/xslt-test-catalog any-of"`
-	AssertStringValue  []w3cAssertString       `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert-string-value"`
-	SerializationMatch []w3cSerializationMatch `xml:"http://www.w3.org/2012/10/xslt-test-catalog serialization-matches"`
-}
-
-type w3cAnyOf struct {
-	AssertXML          []w3cAssertXML          `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert-xml"`
-	Assert             []w3cAssert             `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert"`
-	Error              []w3cError              `xml:"http://www.w3.org/2012/10/xslt-test-catalog error"`
-	AssertStringValue  []w3cAssertString       `xml:"http://www.w3.org/2012/10/xslt-test-catalog assert-string-value"`
-	SerializationMatch []w3cSerializationMatch `xml:"http://www.w3.org/2012/10/xslt-test-catalog serialization-matches"`
-	Other              []w3cElementName        `xml:",any"` // alternatives the harness does not evaluate
-}
-
-// w3cElementName records only the name of a catalog element.
-type w3cElementName struct {
-	XMLName xml.Name
 }
 
 func TestW3C(t *testing.T) {
@@ -1038,95 +967,9 @@ func runW3CTestSet(t *testing.T, config w3cTestSetConfig) {
 
 func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDir string) {
 	t.Helper()
-
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("panic: %v", r)
-		}
-	}()
-
-	acceptError := w3cAcceptsError(tc.Result)
-	requireError := w3cRequiresError(tc.Result)
-
-	// Resolve source XML.
-	sourceXML, err := w3cResolveSource(tc, envMap, baseDir)
-	hasSource := err == nil
-	if err != nil {
-		// Some tests (like json-to-xml) have no source document.
-		// Provide an empty document in that case.
-		sourceXML = "<empty/>"
+	if res := runSurveyTestCase(tc, envMap, baseDir); res.Status != "PASS" {
+		t.Errorf("%s: %s", res.Status, res.Error)
 	}
-
-	// Parse source document.
-	sourceDoc, err := goxml.Parse(strings.NewReader(sourceXML))
-	if err != nil {
-		if acceptError {
-			return
-		}
-		t.Fatal("parsing source XML:", err)
-	}
-	sourceDoc.DocumentURI = w3cSourceURI(tc, envMap, baseDir)
-
-	// Get stylesheet path — from test or from environment.
-	var xsltPath string
-	if len(tc.Test.Stylesheets) > 0 {
-		xsltPath = filepath.Join(baseDir, tc.Test.Stylesheets[0].File)
-	} else if tc.Environment.Ref != "" {
-		if env, ok := envMap[tc.Environment.Ref]; ok && len(env.Stylesheets) > 0 {
-			xsltPath = filepath.Join(baseDir, env.Stylesheets[0].File)
-		}
-	}
-	if xsltPath == "" {
-		t.Fatal("no stylesheet in test case")
-	}
-
-	// Compile stylesheet.
-	// Static parameters are needed for the compilation.
-	var params map[string]goxpath.Sequence
-	if len(tc.Test.Params) > 0 {
-		params = make(map[string]goxpath.Sequence)
-		for _, p := range tc.Test.Params {
-			// Evaluate the select expression to get a proper XPath value.
-			np := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
-			seq, evalErr := np.Evaluate(p.Select)
-			if evalErr != nil {
-				t.Fatalf("evaluating param %s select=%q: %v", p.Name, p.Select, evalErr)
-			}
-			params[p.Name] = seq
-		}
-	}
-	ss, err := CompileFileWithOptions(xsltPath, CompileOptions{StaticParameters: params})
-	if err != nil {
-		if acceptError {
-			return
-		}
-		t.Fatal("compiling stylesheet:", err)
-	}
-
-	// Build transform options with parameters.
-	opts := TransformOptions{Parameters: params}
-	if err := w3cInitialOptions(&opts, tc.Test, sourceDoc, hasSource, ss); err != nil {
-		t.Fatal(err)
-	}
-
-	// Transform.
-	result, err := TransformWithOptions(ss, sourceDoc, opts)
-	if err != nil {
-		if acceptError {
-			return
-		}
-		t.Fatal("transforming:", err)
-	}
-
-	if requireError {
-		t.Fatal("expected error but transformation succeeded")
-	}
-
-	got := SerializeWithOutput(result.Document, result.Output)
-
-	// Check assertion.
-	w3cMarkWhitespaceInsensitive(tc.Name, &tc.Result)
-	w3cAssertResult(t, tc.Result, got, baseDir)
 }
 
 // w3cSourceURI returns the URI of the source document, or "" if its content is
@@ -1188,248 +1031,6 @@ func w3cResolveSource(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDir
 	return "", fmt.Errorf("no source document found for test case %q", tc.Name)
 }
 
-func w3cAssertResult(t *testing.T, result w3cResult, got string, baseDir string) {
-	t.Helper()
-
-	if len(result.AssertXML) > 0 {
-		w3cCheckAssertXML(t, result.AssertXML[0], got, baseDir)
-		return
-	}
-
-	if len(result.Assert) > 0 {
-		w3cCheckAssert(t, result.Assert[0], got)
-		return
-	}
-
-	if len(result.AssertStringValue) > 0 {
-		w3cCheckAssertStringValue(t, result.AssertStringValue[0], got)
-		return
-	}
-
-	if len(result.SerializationMatch) > 0 {
-		w3cCheckSerializationMatch(t, result.SerializationMatch[0], got)
-		return
-	}
-
-	if result.AllOf != nil && w3cAllOfHasAssertions(result.AllOf) {
-		for _, ax := range result.AllOf.AssertXML {
-			w3cCheckAssertXML(t, ax, got, baseDir)
-		}
-		for _, a := range result.AllOf.Assert {
-			w3cCheckAssert(t, a, got)
-		}
-		for _, ao := range result.AllOf.AnyOf {
-			w3cCheckAnyOf(t, ao, got, baseDir)
-		}
-		for _, sv := range result.AllOf.AssertStringValue {
-			w3cCheckAssertStringValue(t, sv, got)
-		}
-		for _, sm := range result.AllOf.SerializationMatch {
-			w3cCheckSerializationMatch(t, sm, got)
-		}
-		return
-	}
-
-	if result.AnyOf != nil && w3cAnyOfHasAssertions(result.AnyOf) {
-		w3cCheckAnyOf(t, *result.AnyOf, got, baseDir)
-		return
-	}
-
-	t.Skip("unsupported assertion type")
-}
-
-func w3cAllOfHasAssertions(a *w3cAllOf) bool {
-	return len(a.AssertXML) > 0 || len(a.Assert) > 0 || len(a.AnyOf) > 0 ||
-		len(a.AssertStringValue) > 0 || len(a.SerializationMatch) > 0
-}
-
-func w3cAnyOfHasAssertions(a *w3cAnyOf) bool {
-	return len(a.AssertXML) > 0 || len(a.Assert) > 0 || len(a.Error) > 0 ||
-		len(a.AssertStringValue) > 0 || len(a.SerializationMatch) > 0
-}
-
-func w3cCheckAnyOf(t *testing.T, ao w3cAnyOf, got string, baseDir string) {
-	t.Helper()
-	// Try assert-xml matches.
-	for _, ax := range ao.AssertXML {
-		expected, err := w3cResolveAssertXML(ax, baseDir)
-		if err != nil {
-			continue
-		}
-		if w3cXMLEqual(got, expected, ax) {
-			return
-		}
-	}
-	// Try XPath assertions.
-	for _, a := range ao.Assert {
-		doc, err := goxml.Parse(strings.NewReader(w3cStripXMLDecl(got)))
-		if err != nil {
-			continue
-		}
-		np := &goxpath.Parser{Ctx: goxpath.NewContext(doc)}
-		np.Ctx.SetContextSequence(goxpath.Sequence{doc})
-		np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
-		np.SetVariable("result", goxpath.Sequence{doc})
-		seq, err := np.Evaluate(a.XPath)
-		if err != nil {
-			continue
-		}
-		boolVal, err := goxpath.BooleanValue(seq)
-		if err != nil {
-			continue
-		}
-		if boolVal {
-			return
-		}
-	}
-	// Try assert-string-value.
-	for _, sv := range ao.AssertStringValue {
-		gotStr := w3cExtractStringValue(got)
-		expected := sv.Value
-		if sv.Normalize == "yes" {
-			gotStr = strings.Join(strings.Fields(gotStr), " ")
-			expected = strings.Join(strings.Fields(expected), " ")
-		}
-		if gotStr == expected {
-			return
-		}
-	}
-	// Try serialization-matches.
-	for _, sm := range ao.SerializationMatch {
-		re, err := regexp.Compile(sm.Pattern)
-		if err != nil {
-			continue
-		}
-		if re.MatchString(got) {
-			return
-		}
-	}
-	// Try error matches (if error was expected and already caught, we wouldn't be here).
-	if len(ao.Error) > 0 {
-		return // error is an acceptable outcome
-	}
-	t.Errorf("no any-of assertion matched\ngot: %s", got)
-}
-
-func w3cCheckAssertStringValue(t *testing.T, sv w3cAssertString, got string) {
-	t.Helper()
-	gotStr := w3cExtractStringValue(got)
-	expected := sv.Value
-	if sv.Normalize == "yes" {
-		gotStr = strings.Join(strings.Fields(gotStr), " ")
-		expected = strings.Join(strings.Fields(expected), " ")
-	}
-	if gotStr != expected {
-		t.Errorf("string value mismatch\ngot:      %q\nexpected: %q", gotStr, expected)
-	}
-}
-
-func w3cCheckSerializationMatch(t *testing.T, sm w3cSerializationMatch, got string) {
-	t.Helper()
-	re, err := regexp.Compile(sm.Pattern)
-	if err != nil {
-		t.Fatalf("invalid regex in serialization-matches: %v", err)
-	}
-	if !re.MatchString(got) {
-		t.Errorf("serialization-matches failed\npattern: %s\ngot: %s", sm.Pattern, got)
-	}
-}
-
-// w3cExtractStringValue extracts the text content from XML output.
-func w3cExtractStringValue(s string) string {
-	s = w3cStripXMLDecl(s)
-	doc, err := goxml.Parse(strings.NewReader(s))
-	if err != nil {
-		return strings.TrimSpace(s)
-	}
-	var sb strings.Builder
-	var extractText func(n goxml.XMLNode)
-	extractText = func(n goxml.XMLNode) {
-		switch v := n.(type) {
-		case goxml.CharData:
-			sb.WriteString(v.Contents)
-		case *goxml.Element:
-			for _, child := range v.Children() {
-				extractText(child)
-			}
-		case *goxml.XMLDocument:
-			for _, child := range v.Children() {
-				extractText(child)
-			}
-		}
-	}
-	extractText(doc)
-	return sb.String()
-}
-
-func w3cCheckAssert(t *testing.T, a w3cAssert, got string) {
-	t.Helper()
-	doc, err := goxml.Parse(strings.NewReader(w3cStripXMLDecl(got)))
-	if err != nil {
-		t.Fatalf("parsing result XML for assert: %v", err)
-	}
-	np := &goxpath.Parser{Ctx: goxpath.NewContext(doc)}
-	// Use the document as context so that * and / work, but also provide
-	// the root element so that "." comparisons can operate on element text.
-	np.Ctx.SetContextSequence(goxpath.Sequence{doc})
-	// Register common namespaces used in W3C test assertions.
-	np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
-	np.SetVariable("result", goxpath.Sequence{doc})
-	seq, err := np.Evaluate(a.XPath)
-	if err != nil {
-		t.Fatalf("evaluating assert XPath %q: %v", a.XPath, err)
-	}
-	boolVal, err := goxpath.BooleanValue(seq)
-	if err != nil {
-		t.Fatalf("converting assert result to boolean: %v", err)
-	}
-	if !boolVal {
-		t.Errorf("assert %q evaluated to false\ngot: %s", a.XPath, got)
-	}
-}
-
-func w3cCheckAssertXML(t *testing.T, ax w3cAssertXML, got string, baseDir string) {
-	t.Helper()
-
-	expected, err := w3cResolveAssertXML(ax, baseDir)
-	if err != nil {
-		t.Fatal("resolving expected XML:", err)
-	}
-
-	// Compare after stripping the XML declaration and normalizing the body.
-	if !w3cXMLEqual(got, expected, ax) {
-		gotBody := w3cNormalizeXML(w3cStripXMLDecl(got))
-		expectedBody := w3cNormalizeXML(w3cStripXMLDecl(expected))
-		t.Errorf("XML mismatch\ngot:      %s\nexpected: %s", gotBody, expectedBody)
-	}
-}
-
-// w3cAcceptsError reports whether a dynamic or static error is an acceptable
-// outcome of a test case: the result is an error or an any-of offering one.
-// The error code is not checked.
-func w3cAcceptsError(result w3cResult) bool {
-	return len(result.Error) > 0 || (result.AnyOf != nil && len(result.AnyOf.Error) > 0)
-}
-
-// w3cRequiresError reports whether a test case passes only with an error: the
-// result is an error, or an any-of whose alternatives are all errors.
-func w3cRequiresError(result w3cResult) bool {
-	if len(result.Error) > 0 {
-		return true
-	}
-	ao := result.AnyOf
-	if ao == nil || len(ao.Error) == 0 || len(ao.AssertXML) > 0 || len(ao.Assert) > 0 ||
-		len(ao.AssertStringValue) > 0 || len(ao.SerializationMatch) > 0 {
-		return false
-	}
-	for _, o := range ao.Other {
-		if o.XMLName.Local != "assert-serialization-error" {
-			return false
-		}
-	}
-	return true
-}
-
 // w3cStripXMLDecl removes a leading <?xml ...?> declaration.
 func w3cStripXMLDecl(s string) string {
 	s = strings.TrimSpace(s)
@@ -1441,7 +1042,7 @@ func w3cStripXMLDecl(s string) string {
 	return s
 }
 
-func w3cResolveAssertXML(ax w3cAssertXML, baseDir string) (string, error) {
+func w3cResolveAssertXML(ax w3cAssertion, baseDir string) (string, error) {
 	if ax.File != "" {
 		data, err := os.ReadFile(filepath.Join(baseDir, ax.File))
 		if err != nil {
@@ -1449,7 +1050,7 @@ func w3cResolveAssertXML(ax w3cAssertXML, baseDir string) (string, error) {
 		}
 		return string(data), nil
 	}
-	return ax.Content, nil
+	return ax.Text, nil
 }
 
 // w3cNormalizeXML parses and re-serializes XML to normalize whitespace
@@ -1468,7 +1069,7 @@ func w3cNormalizeXML(s string) string {
 // w3cXMLEqual compares two serialized results like the assertion ax does. With
 // ignoreWhitespace it compares them again without whitespace-only text nodes
 // when the trees differ, see w3cWhitespaceInsensitive.
-func w3cXMLEqual(got, expected string, ax w3cAssertXML) bool {
+func w3cXMLEqual(got, expected string, ax w3cAssertion, ignoreWhitespace bool) bool {
 	got, expected = w3cStripXMLDecl(got), w3cStripXMLDecl(expected)
 	if w3cNormalizeXML(got) == w3cNormalizeXML(expected) {
 		return true
@@ -1476,7 +1077,7 @@ func w3cXMLEqual(got, expected string, ax w3cAssertXML) bool {
 	if ax.IgnorePrefixes == "true" && w3cDeepEqual(got, expected) {
 		return true
 	}
-	if !ax.ignoreWhitespace {
+	if !ignoreWhitespace {
 		return false
 	}
 	g, ok := w3cNormalizeXMLNoWhitespace(got)

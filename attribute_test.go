@@ -38,3 +38,30 @@ func TestAttributeNamespace(t *testing.T) {
 		})
 	}
 }
+
+// Attributes with a prefix in a result tree used to have the prefix in their
+// local name.
+func TestAttributePrefixInTree(t *testing.T) {
+	for _, tc := range []struct{ name, tree, expr, want string }{
+		{"xml:base", `<a xml:base="u"/>`, `$d/a/@xml:base`, "u"},
+		{"literal", `<a f:x="1"/>`, `$d/a/@f:x, name($d/a/@*), local-name($d/a/@*), namespace-uri($d/a/@*)`, "1 f:x x urn:f"},
+		{"xsl:attribute", `<a><xsl:attribute name="f:x" select="1"/></a>`, `$d/a/@f:x, name($d/a/@*)`, "1 f:x"},
+		{"xsl:attribute xml:lang", `<a><xsl:attribute name="xml:lang" select="'de'"/></a>`, `$d/a/@xml:lang, exists($d/a[lang('de')])`, "de true"},
+		{"xsl:attribute EQName", `<a><xsl:attribute name="Q{{urn:f}}x" select="1"/></a>`, `$d/a/@f:x`, "1"},
+		{"copy", `<xsl:variable name="v"><a f:x="1"/></xsl:variable><xsl:copy-of select="$v"/>`, `$d/a/@f:x`, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := transformDocs(outputStylesheet(``, `<xsl:variable name="d">`+tc.tree+`</xsl:variable><xsl:value-of select="`+tc.expr+`"/>`), `<x/>`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := res.Document.Stringvalue(); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	_, err := transformDocs(outputStylesheet(``, `<a><xsl:attribute name="unknown:x"/></a>`), `<x/>`)
+	if err == nil || !strings.Contains(err.Error(), "XTDE0860") {
+		t.Errorf("undeclared prefix: got error %v", err)
+	}
+}

@@ -120,7 +120,9 @@ func (tc *TransformContext) keyValue(kd *KeyDefinition) (value goxpath.Sequence,
 		if kd.Use != "" {
 			value, err = tc.evalXPath(kd.Use)
 		} else {
-			value, err = tc.variableContent(kd.Children, false)
+			tc.temporary++
+			value, err = tc.evalSequence(kd.Children)
+			tc.temporary--
 		}
 		return err
 	})

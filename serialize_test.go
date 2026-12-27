@@ -7,8 +7,8 @@ import (
 	"github.com/speedata/goxml"
 )
 
-// TestSerializeCompactMatchesToXML ensures that the compact mode of the
-// unified serializer produces the same bytes as goxml's ToXML.
+// TestSerializeCompactMatchesToXML ensures that the compact mode of
+// SerializeResult produces the same bytes as goxml's ToXML.
 func TestSerializeCompactMatchesToXML(t *testing.T) {
 	testdata := []string{
 		`<data><name>AO "Banana" &amp; Co &lt;3</name></data>`,
@@ -27,9 +27,6 @@ func TestSerializeCompactMatchesToXML(t *testing.T) {
 		want := doc.ToXML()
 		if got := SerializeResult(doc); got != want {
 			t.Errorf("SerializeResult(%s):\n  got  %s\n  want %s", td, got, want)
-		}
-		if got := SerializeWithOutput(doc, OutputProperties{OmitXMLDeclaration: true}); got != want {
-			t.Errorf("SerializeWithOutput(%s):\n  got  %s\n  want %s", td, got, want)
 		}
 	}
 }
@@ -65,5 +62,45 @@ func TestSerializeText(t *testing.T) {
 		if got := SerializeWithOutput(doc, output); got != want {
 			t.Errorf("%+v: got %q, want %q", output, got, want)
 		}
+	}
+}
+
+func TestSerializeWithOutput(t *testing.T) {
+	doc, err := goxml.Parse(strings.NewReader(`<a><b x="1"/><c>ä</c></a>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const decl = `<?xml version="1.0" encoding="UTF-8"?>`
+	for _, tc := range []struct {
+		output OutputProperties
+		want   string
+	}{
+		{OutputProperties{}, decl + `<a><b x="1"/><c>ä</c></a>`},
+		{OutputProperties{OmitXMLDeclaration: true}, `<a><b x="1"/><c>ä</c></a>`},
+		{OutputProperties{Method: "xml", Indent: true}, decl + "\n<a>\n  <b x=\"1\"/>\n  <c>ä</c>\n</a>\n"},
+		{OutputProperties{Method: "html"}, `<a><b x="1"></b><c>ä</c></a>`},
+		// Errors: the result is XML.
+		{OutputProperties{Method: "pdf"}, decl + `<a><b x="1"/><c>ä</c></a>`},
+		{OutputProperties{Version: "7", OmitXMLDeclaration: true}, `<a><b x="1"/><c>ä</c></a>`},
+	} {
+		if got := SerializeWithOutput(doc, tc.output); got != tc.want {
+			t.Errorf("%+v: got %q, want %q", tc.output, got, tc.want)
+		}
+	}
+	if _, err := Serialize(doc, OutputProperties{Method: "pdf"}); err == nil {
+		t.Error("Serialize with an unknown method: no error")
+	}
+
+	// The string is always UTF-8, Serialize uses the encoding.
+	res, err := transformDocs(outputStylesheet(`<xsl:output encoding="iso-8859-1" omit-xml-declaration="yes"/>`, `<a>ä€</a>`), `<x/>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := SerializeWithOutput(res.Document, res.Output), "<a>ä€</a>"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	got, err := Serialize(res.Document, res.Output)
+	if want := "<a>\xE4&#x20AC;</a>"; err != nil || string(got) != want {
+		t.Errorf("got %q (%v), want %q", got, err, want)
 	}
 }

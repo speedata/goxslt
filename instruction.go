@@ -130,6 +130,8 @@ type XSLAttribute struct {
 	Select    string
 	Children  []Instruction
 	Separator *AVT // separator between items of Select; nil means a single space
+
+	namespaces map[string]string // for the prefix in Name
 }
 
 // XSLCallTemplate calls a named template.
@@ -276,8 +278,10 @@ type XSLResultDocument struct {
 	Format   AVT // AVT → name of an output definition (optional)
 	Children []Instruction
 
-	output     map[string]AVT    // values of the outputAttributes
-	namespaces map[string]string // for the name in Format
+	parameterDocument AVT
+	characterMaps     string            // use-character-maps
+	output            map[string]AVT    // values of the outputAttributes
+	namespaces        map[string]string // for the name in Format
 }
 
 // XSLSourceDocument loads an external document and executes its body with

@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -669,9 +668,14 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 			result = surveyResult{Status: "PANIC", Error: fmt.Sprintf("%v", r)}
 		}
 	}()
-
-	acceptError := w3cAcceptsError(tc.Result)
-	requireError := w3cRequiresError(tc.Result)
+	outcome := &w3cOutcome{baseDir: baseDir, name: tc.Name}
+	fail := func(err error) surveyResult {
+		outcome.err = err
+		if ok, reason := outcome.check(tc.Result); !ok {
+			return surveyResult{Status: "FAIL", Error: reason}
+		}
+		return surveyResult{Status: "PASS"}
+	}
 
 	sourceXML, err := w3cResolveSource(tc, envMap, baseDir)
 	hasSource := err == nil
@@ -681,10 +685,7 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 
 	sourceDoc, err := goxml.Parse(strings.NewReader(sourceXML))
 	if err != nil {
-		if acceptError {
-			return surveyResult{Status: "PASS"}
-		}
-		return surveyResult{Status: "FAIL", Error: "source parse: " + err.Error()}
+		return fail(fmt.Errorf("source parse: "+"%w", err))
 	}
 	sourceDoc.DocumentURI = w3cSourceURI(tc, envMap, baseDir)
 
@@ -715,10 +716,7 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 	}
 	ss, err := CompileFileWithOptions(xsltPath, CompileOptions{StaticParameters: params})
 	if err != nil {
-		if acceptError {
-			return surveyResult{Status: "PASS"}
-		}
-		return surveyResult{Status: "FAIL", Error: "compile: " + err.Error()}
+		return fail(fmt.Errorf("compile: "+"%w", err))
 	}
 
 	opts := TransformOptions{Parameters: params}
@@ -728,197 +726,14 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 
 	resultDoc, err := TransformWithOptions(ss, sourceDoc, opts)
 	if err != nil {
-		if acceptError {
-			return surveyResult{Status: "PASS"}
-		}
-		return surveyResult{Status: "FAIL", Error: "transform: " + err.Error()}
+		return fail(fmt.Errorf("transform: "+"%w", err))
 	}
 
-	if requireError {
-		return surveyResult{Status: "FAIL", Error: "expected error but succeeded"}
+	outcome.setResult(resultDoc)
+	if ok, reason := outcome.check(tc.Result); !ok {
+		return surveyResult{Status: "FAIL", Error: reason}
 	}
-
-	got := SerializeWithOutput(resultDoc.Document, resultDoc.Output)
-
-	w3cMarkWhitespaceInsensitive(tc.Name, &tc.Result)
-	ok, reason := surveyAssertResult(tc.Result, got, baseDir)
-	if ok {
-		return surveyResult{Status: "PASS"}
-	}
-	return surveyResult{Status: "FAIL", Error: reason}
-}
-
-func surveyAssertResult(result w3cResult, got string, baseDir string) (bool, string) {
-	if len(result.AssertXML) > 0 {
-		return surveyCheckAssertXML(result.AssertXML[0], got, baseDir)
-	}
-
-	if len(result.Assert) > 0 {
-		return surveyCheckAssert(result.Assert[0], got)
-	}
-
-	if len(result.AssertStringValue) > 0 {
-		return surveyCheckAssertStringValue(result.AssertStringValue[0], got)
-	}
-
-	if len(result.SerializationMatch) > 0 {
-		return surveyCheckSerializationMatch(result.SerializationMatch[0], got)
-	}
-
-	if result.AllOf != nil && w3cAllOfHasAssertions(result.AllOf) {
-		for _, ax := range result.AllOf.AssertXML {
-			ok, reason := surveyCheckAssertXML(ax, got, baseDir)
-			if !ok {
-				return false, reason
-			}
-		}
-		for _, a := range result.AllOf.Assert {
-			ok, reason := surveyCheckAssert(a, got)
-			if !ok {
-				return false, reason
-			}
-		}
-		for _, ao := range result.AllOf.AnyOf {
-			ok, reason := surveyCheckAnyOf(ao, got, baseDir)
-			if !ok {
-				return false, reason
-			}
-		}
-		for _, sv := range result.AllOf.AssertStringValue {
-			ok, reason := surveyCheckAssertStringValue(sv, got)
-			if !ok {
-				return false, reason
-			}
-		}
-		for _, sm := range result.AllOf.SerializationMatch {
-			ok, reason := surveyCheckSerializationMatch(sm, got)
-			if !ok {
-				return false, reason
-			}
-		}
-		return true, ""
-	}
-
-	if result.AnyOf != nil && w3cAnyOfHasAssertions(result.AnyOf) {
-		return surveyCheckAnyOf(*result.AnyOf, got, baseDir)
-	}
-
-	return false, "unsupported assertion type"
-}
-
-func surveyCheckAssertStringValue(sv w3cAssertString, got string) (bool, string) {
-	gotStr := w3cExtractStringValue(got)
-	expected := sv.Value
-	if sv.Normalize == "yes" {
-		gotStr = strings.Join(strings.Fields(gotStr), " ")
-		expected = strings.Join(strings.Fields(expected), " ")
-	}
-	if gotStr == expected {
-		return true, ""
-	}
-	return false, "string value mismatch"
-}
-
-func surveyCheckSerializationMatch(sm w3cSerializationMatch, got string) (bool, string) {
-	re, err := regexp.Compile(sm.Pattern)
-	if err != nil {
-		return false, "invalid regex: " + err.Error()
-	}
-	if re.MatchString(got) {
-		return true, ""
-	}
-	return false, "serialization mismatch"
-}
-
-func surveyCheckAssertXML(ax w3cAssertXML, got string, baseDir string) (bool, string) {
-	expected, err := w3cResolveAssertXML(ax, baseDir)
-	if err != nil {
-		return false, "resolve expected: " + err.Error()
-	}
-	if w3cXMLEqual(got, expected, ax) {
-		return true, ""
-	}
-	return false, "xml mismatch"
-}
-
-func surveyCheckAssert(a w3cAssert, got string) (bool, string) {
-	doc, err := goxml.Parse(strings.NewReader(w3cStripXMLDecl(got)))
-	if err != nil {
-		return false, "assert parse: " + err.Error()
-	}
-	np := &goxpath.Parser{Ctx: goxpath.NewContext(doc)}
-	np.Ctx.SetContextSequence(goxpath.Sequence{doc})
-	np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
-	np.SetVariable("result", goxpath.Sequence{doc})
-	seq, err := np.Evaluate(a.XPath)
-	if err != nil {
-		return false, "assert eval: " + err.Error()
-	}
-	boolVal, err := goxpath.BooleanValue(seq)
-	if err != nil {
-		return false, "assert bool: " + err.Error()
-	}
-	if boolVal {
-		return true, ""
-	}
-	return false, "assert false: " + a.XPath
-}
-
-func surveyCheckAnyOf(ao w3cAnyOf, got string, baseDir string) (bool, string) {
-	for _, ax := range ao.AssertXML {
-		expected, err := w3cResolveAssertXML(ax, baseDir)
-		if err != nil {
-			continue
-		}
-		if w3cXMLEqual(got, expected, ax) {
-			return true, ""
-		}
-	}
-	for _, a := range ao.Assert {
-		doc, err := goxml.Parse(strings.NewReader(w3cStripXMLDecl(got)))
-		if err != nil {
-			continue
-		}
-		np := &goxpath.Parser{Ctx: goxpath.NewContext(doc)}
-		np.Ctx.SetContextSequence(goxpath.Sequence{doc})
-		np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
-		np.SetVariable("result", goxpath.Sequence{doc})
-		seq, err := np.Evaluate(a.XPath)
-		if err != nil {
-			continue
-		}
-		boolVal, err := goxpath.BooleanValue(seq)
-		if err != nil {
-			continue
-		}
-		if boolVal {
-			return true, ""
-		}
-	}
-	for _, sv := range ao.AssertStringValue {
-		gotStr := w3cExtractStringValue(got)
-		expected := sv.Value
-		if sv.Normalize == "yes" {
-			gotStr = strings.Join(strings.Fields(gotStr), " ")
-			expected = strings.Join(strings.Fields(expected), " ")
-		}
-		if gotStr == expected {
-			return true, ""
-		}
-	}
-	for _, sm := range ao.SerializationMatch {
-		re, err := regexp.Compile(sm.Pattern)
-		if err != nil {
-			continue
-		}
-		if re.MatchString(got) {
-			return true, ""
-		}
-	}
-	if len(ao.Error) > 0 {
-		return true, ""
-	}
-	return false, "any-of: no match"
+	return surveyResult{Status: "PASS"}
 }
 
 func categorizeError(errMsg string) string {

@@ -38,7 +38,8 @@ goxslt -s source.xml -t stylesheet.xsl [-o output.xml] [param=value ...]
 sourceDoc, _ := goxml.Parse(os.Stdin)
 ss, _ := goxslt.CompileFile("style.xsl")
 result, _ := goxslt.Transform(ss, sourceDoc)
-fmt.Print(goxslt.SerializeWithOutput(result.Document, result.Output))
+output, _ := result.Serialize()
+os.Stdout.Write(output)
 ```
 
 See [pkg.go.dev](https://pkg.go.dev/github.com/speedata/goxslt) for the full Go API.

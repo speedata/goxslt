@@ -134,7 +134,7 @@ func (cc *compileContext) checkCallParamsIn(elt *goxml.Element, compat bool) err
 		}
 	}
 	if isXSL && elt.Name == "call-template" {
-		if tmpl, ok := cc.ss.NamedTemplates[attrValue(elt, "name")]; ok {
+		if tmpl, ok := cc.ss.NamedTemplates[templateName(elt)]; ok {
 			if err := checkCall(elt, tmpl, compat); err != nil {
 				return err
 			}

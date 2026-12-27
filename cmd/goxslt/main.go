@@ -115,20 +115,29 @@ func main() {
 		os.Exit(1)
 	}
 
-	result := goxslt.SerializeWithOutput(transformResult.Document, transformResult.Output)
+	result, err := transformResult.Serialize()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error serializing the result: %v\n", err)
+		os.Exit(1)
+	}
 
 	if outputPath != "" {
-		if err := os.WriteFile(outputPath, []byte(result), 0644); err != nil {
+		if err := os.WriteFile(outputPath, result, 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing output file: %v\n", err)
 			os.Exit(1)
 		}
-	} else {
-		fmt.Print(result)
+	} else if _, err := os.Stdout.Write(result); err != nil {
+		fmt.Fprintf(os.Stderr, "Error writing output: %v\n", err)
+		os.Exit(1)
 	}
 
 	// Write secondary documents (xsl:result-document).
-	for href, doc := range transformResult.SecondaryDocuments {
-		secResult := goxslt.SerializeWithOutput(doc, transformResult.SecondaryOutputs[href])
+	for href := range transformResult.SecondaryDocuments {
+		secResult, err := transformResult.SerializeSecondary(href)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error serializing %s: %v\n", href, err)
+			os.Exit(1)
+		}
 		secPath := href
 		if outputPath != "" {
 			secPath = filepath.Join(filepath.Dir(outputPath), href)
@@ -137,7 +146,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error creating directory for %s: %v\n", secPath, err)
 			os.Exit(1)
 		}
-		if err := os.WriteFile(secPath, []byte(secResult), 0644); err != nil {
+		if err := os.WriteFile(secPath, secResult, 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing secondary document %s: %v\n", secPath, err)
 			os.Exit(1)
 		}

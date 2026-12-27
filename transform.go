@@ -209,6 +209,12 @@ type TransformResult struct {
 	SecondaryDocuments map[string]*goxml.XMLDocument // href → document
 	Output             OutputProperties              // output properties of the primary output
 	SecondaryOutputs   map[string]OutputProperties   // href → output properties of the secondary document
+
+	// Items is the primary result if it is a sequence of items and not a tree:
+	// with the methods json and adaptive, build-tree="no" or item-separator.
+	// Otherwise it is nil.
+	Items          goxpath.Sequence
+	SecondaryItems map[string]goxpath.Sequence // href → items, like Items
 }
 
 // TransformContext holds the state during XSLT transformation.
@@ -226,7 +232,9 @@ type TransformContext struct {
 	MessageHandler     func(text string, terminate bool) // optional callback for xsl:message
 	msgWriter          io.Writer                         // output for xsl:message (default os.Stderr)
 	SecondaryDocuments map[string]*goxml.XMLDocument     // href → secondary result documents
-	primaryOutput      OutputProperties                  // output properties of the primary result
+	explicitPrimary    *resultDocument                   // primary result written by xsl:result-document
+	secondaryItems     map[string]goxpath.Sequence       // href → items, see TransformResult
+	temporary          int                               // > 0 in temporary output state (XSLT 3.0 §25.2)
 	secondaryOutputs   map[string]OutputProperties       // href → output properties
 	keyIndexCache      map[string]*keyIndex              // keyName → built index (lazy)
 	documentCache      map[string]*goxml.XMLDocument     // absolute path → loaded document (for document())
@@ -392,7 +400,12 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		ss.stripSpace(sourceDoc, false)
 	}
 
-	resultDoc := &goxml.XMLDocument{BaseURI: ss.BaseURI}
+	primaryOutput, err := ss.outputs[""].instance(ss)
+	if err != nil {
+		return nil, err
+	}
+	primaryOutput.override(ss.Output)
+	primary := newResultDocument(primaryOutput, ss.BaseURI)
 
 	xp := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
 
@@ -415,12 +428,12 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		CurrentNode:        sourceDoc,
 		SourceDoc:          sourceDoc,
 		XPath:              xp,
-		OutputStack:        []goxml.Appender{resultDoc},
+		OutputStack:        []goxml.Appender{primary.appender()},
 		Stylesheet:         ss,
 		MessageHandler:     opts.MessageHandler,
 		msgWriter:          opts.MessageWriter,
 		SecondaryDocuments: make(map[string]*goxml.XMLDocument),
-		primaryOutput:      ss.Output,
+		secondaryItems:     make(map[string]goxpath.Sequence),
 		secondaryOutputs:   make(map[string]OutputProperties),
 		params:             opts.Parameters,
 	}
@@ -511,9 +524,11 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 					tc.XPath.SetVariable(p.Name, arg)
 				}
 
+				tc.temporary++
 				list, err := tc.collectItems(func(*itemList) error {
 					return tc.ExecuteTemplate(fdef.Body)
 				})
+				tc.temporary--
 
 				// Restore original context.
 				tc.XPath.Ctx = origCtx
@@ -587,11 +602,20 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		}
 	}
 
-	finishTree(resultDoc)
+	if tc.explicitPrimary != nil {
+		// xsl:result-document without href creates the primary result.
+		if !primary.empty() {
+			return nil, fmt.Errorf("XTDE1490: xsl:result-document writes to the primary output, which has other content")
+		}
+		primary = tc.explicitPrimary
+	}
+	items, output := primary.finish(tc)
 	return &TransformResult{
-		Document:           resultDoc,
+		Items:              items,
+		SecondaryItems:     tc.secondaryItems,
+		Document:           primary.doc,
 		SecondaryDocuments: tc.SecondaryDocuments,
-		Output:             tc.primaryOutput,
+		Output:             output,
 		SecondaryOutputs:   tc.secondaryOutputs,
 	}, nil
 }
@@ -1666,35 +1690,52 @@ func (instr *XSLResultDocument) Execute(ctx *TransformContext) error {
 		return fmt.Errorf("xsl:result-document href: %w", err)
 	}
 
-	output, err := instr.outputProperties(ctx)
+	if ctx.temporary > 0 {
+		return fmt.Errorf("XTDE1480: xsl:result-document is not allowed in a variable, a parameter, a function or a key")
+	}
+	output, err := instr.outputInstance(ctx)
 	if err != nil {
 		return err
 	}
+	if _, dup := ctx.SecondaryDocuments[href]; dup || href == "" && ctx.explicitPrimary != nil {
+		return fmt.Errorf("XTDE1490: xsl:result-document writes twice to the URI '%s'", href)
+	}
 
-	// If href is empty (no href attribute), write to the primary output.
-	if href == "" {
-		ctx.primaryOutput = output
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				return err
-			}
+	base := ctx.baseURI()
+	if href != "" {
+		if uri, err := resolveURI(base, href); err == nil {
+			base = uri
 		}
+	}
+	r := newResultDocument(output, base)
+	// The document is stored before it is complete, so that its content cannot
+	// write to the same URI. Without href, it is the primary result.
+	if href == "" {
+		ctx.explicitPrimary = r
+	} else {
+		ctx.SecondaryDocuments[href] = r.doc
+	}
+	ctx.pushOutput(r.appender())
+	err = ctx.executeAll(instr.Children)
+	ctx.popOutput()
+	if err != nil {
+		// xsl:try may recover from the error.
+		if href == "" {
+			ctx.explicitPrimary = nil
+		} else {
+			delete(ctx.SecondaryDocuments, href)
+		}
+		return err
+	}
+	if href == "" {
 		return nil
 	}
-
-	secDoc := &goxml.XMLDocument{BaseURI: ctx.baseURI()}
-	ctx.pushOutput(secDoc)
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			ctx.popOutput()
-			return err
-		}
+	items, props := r.finish(ctx)
+	ctx.secondaryOutputs[href] = props
+	if items != nil {
+		ctx.SecondaryDocuments[href] = r.doc // finish may replace it
+		ctx.secondaryItems[href] = items
 	}
-	ctx.popOutput()
-
-	finishTree(secDoc)
-	ctx.SecondaryDocuments[href] = secDoc
-	ctx.secondaryOutputs[href] = output
 	return nil
 }
 
@@ -1991,36 +2032,62 @@ func (instr *XSLAttribute) Execute(ctx *TransformContext) error {
 	}
 }
 
-// setAttribute sets the attribute that instr creates on elt. With a namespace
-// attribute, elt gets a declaration for the prefix (XSLT 3.0 §11.3).
+// setAttribute sets the attribute that instr creates on elt. If the attribute
+// has a namespace, elt gets a declaration for the prefix (XSLT 3.0 §11.3).
 func (ctx *TransformContext) setAttribute(elt *goxml.Element, instr *XSLAttribute, name, value string) error {
-	if len(instr.Namespace.Parts) == 0 {
-		elt.SetAttribute(xml.Attr{Name: xml.Name{Local: name}, Value: value})
+	attr, err := ctx.newAttribute(instr, name, value)
+	if err != nil {
+		return err
+	}
+	if attr.Namespace == "" {
+		elt.SetAttribute(xml.Attr{Name: xml.Name{Local: attr.Name}, Value: value})
 		return nil
+	}
+	attr.Prefix = declareAttributePrefix(elt, attr.Prefix, attr.Namespace)
+	// SetAttribute would make the prefix a part of the name.
+	elt.Append(attr)
+	return nil
+}
+
+// newAttribute returns the attribute that instr creates. The namespace is the
+// value of the attribute namespace or belongs to the prefix in name.
+func (ctx *TransformContext) newAttribute(instr *XSLAttribute, name, value string) (*goxml.Attribute, error) {
+	attr := &goxml.Attribute{Name: name, Value: value}
+	if rest, ok := strings.CutPrefix(name, "Q{"); ok {
+		if attr.Namespace, attr.Name, ok = strings.Cut(rest, "}"); !ok {
+			return nil, fmt.Errorf("XTDE0850: xsl:attribute: '%s' is not a valid name", name)
+		}
+	} else if prefix, local, ok := strings.Cut(name, ":"); ok {
+		attr.Prefix, attr.Name = prefix, local
+	}
+	if len(instr.Namespace.Parts) == 0 {
+		switch {
+		case name == "xmlns":
+			return nil, fmt.Errorf("XTDE0855: xsl:attribute: the name must not be xmlns")
+		case attr.Prefix == "xml":
+			attr.Namespace = xmlNS
+		case attr.Prefix != "":
+			var ok bool
+			if attr.Namespace, ok = instr.namespaces[attr.Prefix]; !ok {
+				return nil, fmt.Errorf("XTDE0860: xsl:attribute name='%s': the prefix is not declared", name)
+			}
+		}
+		return attr, nil
 	}
 	uri, err := ctx.evalAVT(instr.Namespace)
 	if err != nil {
-		return fmt.Errorf("xsl:attribute namespace: %w", err)
+		return nil, fmt.Errorf("xsl:attribute namespace: %w", err)
 	}
-	prefix, local, ok := strings.Cut(name, ":")
-	if !ok {
-		prefix, local = "", name
+	if attr.Namespace = uri; uri == "" {
+		attr.Prefix = ""
 	}
-	if uri == "" {
-		prefix = ""
-	} else {
-		prefix = declareAttributePrefix(elt, prefix, uri)
-	}
-	// SetAttribute would make the prefix a part of the name.
-	elt.Append(&goxml.Attribute{Name: local, Namespace: uri, Prefix: prefix, Value: value})
-	return nil
+	return attr, nil
 }
 
 // declareAttributePrefix returns a prefix that is bound to uri on elt, and
 // declares it if necessary. This is the requested prefix, unless it is empty,
 // reserved or bound to another namespace on elt.
 func declareAttributePrefix(elt *goxml.Element, prefix, uri string) string {
-	const xmlNS = "http://www.w3.org/XML/1998/namespace"
 	if uri == xmlNS {
 		return "xml"
 	}
@@ -2053,11 +2120,11 @@ func declareAttributePrefix(elt *goxml.Element, prefix, uri string) string {
 
 // appendStandaloneAttribute appends an attribute node without a parent.
 func (ctx *TransformContext) appendStandaloneAttribute(instr *XSLAttribute, name, value string) error {
-	nsURI, err := ctx.evalAVT(instr.Namespace)
+	attr, err := ctx.newAttribute(instr, name, value)
 	if err != nil {
-		return fmt.Errorf("xsl:attribute namespace: %w", err)
+		return err
 	}
-	ctx.output().Append(&goxml.Attribute{Name: name, Value: value, Namespace: nsURI})
+	ctx.output().Append(attr)
 	return nil
 }
 
@@ -2209,6 +2276,8 @@ func (ctx *TransformContext) evalBinding(sel string, children []Instruction, as 
 	case len(children) > 0:
 		// xsl:map produces a map, which cannot be the content of a tree.
 		_, isMap := unwrapStaticContext(children[0]).(*XSLMap)
+		ctx.temporary++
+		defer func() { ctx.temporary-- }()
 		val, err = ctx.variableContent(children, as == nil && !(isMap && len(children) == 1))
 	case as == nil:
 		val = goxpath.Sequence{""}
@@ -2316,7 +2385,9 @@ func (tc *TransformContext) sortItems(items goxpath.Sequence, sorts []SortKey) (
 func (tc *TransformContext) sortKeyValue(sk *SortKey) (goxpath.Sequence, error) {
 	defer sk.scope.enter(tc.XPath.Ctx)()
 	if sk.Select == "" {
+		tc.temporary++
 		value, err := tc.evalSequence(sk.Children)
+		tc.temporary--
 		if err != nil {
 			return nil, fmt.Errorf("xsl:sort: %w", err)
 		}
@@ -2744,7 +2815,7 @@ func (tc *TransformContext) registerIDFunction() {
 					return
 				}
 				for _, attr := range elt.Attributes() {
-					if (attr.Name == "id" || attr.Name == "xml:id") && attr.Namespace == "http://www.w3.org/XML/1998/namespace" {
+					if attr.Name == "id" && attr.Namespace == xmlNS {
 						if slices.Contains(ids, strings.TrimSpace(attr.Value)) {
 							nid := elt.GetID()
 							if !seen[nid] {
@@ -2786,26 +2857,23 @@ func SerializeResult(doc *goxml.XMLDocument) string {
 	return sb.String()
 }
 
-// SerializeWithOutput converts a result document to a string using the given output properties.
-// With the method text, this is the text of the document without any escaping,
-// and the other properties have no effect.
+// SerializeWithOutput converts a result document to a string using the given
+// output properties. The string is meant to be written as UTF-8, whatever the
+// encoding in output is.
+//
+// Deprecated: errors are not reported, the document is then written as XML.
+// Use TransformResult.Serialize or Serialize.
 func SerializeWithOutput(doc *goxml.XMLDocument, output OutputProperties) string {
-	if output.Method == "text" {
-		return doc.Stringvalue()
+	if output.params != nil {
+		output.params = output.params.Clone()
+		output.params.Set("encoding", "UTF-8", nil)
 	}
-	var sb strings.Builder
-	if !output.OmitXMLDeclaration {
-		sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
-		if output.Indent {
-			sb.WriteByte('\n')
-		}
+	text, _, err := serializeText(doc, nil, output)
+	if err != nil {
+		output = OutputProperties{Method: "xml", Indent: output.Indent, OmitXMLDeclaration: output.OmitXMLDeclaration}
+		text, _, _ = serializeText(doc, nil, output)
 	}
-	indent := ""
-	if output.Indent {
-		indent = "  "
-	}
-	serializeNode(&sb, doc, 0, indent, goxml.NewNamespaceScope(nil))
-	return sb.String()
+	return text
 }
 
 // SerializeIndent converts a result document to an indented XML string. An

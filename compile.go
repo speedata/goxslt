@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -135,6 +136,8 @@ func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*
 		Functions:      make(map[string]*FunctionDef),
 		Namespaces:     make(map[string]string),
 		staticParams:   opts.StaticParameters,
+		outputs:        map[string]*outputDefinition{"": newOutputDefinition()},
+		characterMaps:  make(map[string]*characterMap),
 	}
 	ss.Modes[""] = ss.DefaultMode
 
@@ -172,6 +175,12 @@ func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*
 		return nil, err
 	}
 	if err := cc.checkCallParams(); err != nil {
+		return nil, err
+	}
+	if root, err := prepared.Root(); err == nil {
+		ss.version1 = effectiveVersion(root) == 1
+	}
+	if err := cc.finishOutput(); err != nil {
 		return nil, err
 	}
 	if err := cc.finishDecimalFormats(); err != nil {
@@ -367,7 +376,13 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return err
 			}
 		case "output":
-			cc.compileOutput(elt)
+			if err := cc.compileOutput(elt); err != nil {
+				return err
+			}
+		case "character-map":
+			if err := cc.compileCharacterMap(elt); err != nil {
+				return err
+			}
 		case "decimal-format":
 			if err := cc.compileDecimalFormat(elt); err != nil {
 				return err
@@ -556,7 +571,9 @@ type Stylesheet struct {
 	Modes            map[string]*Mode
 	UndeclaredMode   *Mode                        // templates with mode="#all", for modes no template or xsl:mode names
 	Output           OutputProperties             // the unnamed output definition
-	namedOutputs     map[string]*OutputProperties // xsl:output declarations with a name, by expanded name
+	outputs          map[string]*outputDefinition // by expanded name, "" is the unnamed one
+	characterMaps    map[string]*characterMap     // by expanded name
+	version1         bool                         // the main module has version="1.0"
 	NamedTemplates   map[string]*TemplateBody
 	Functions        map[string]*FunctionDef     // key = "namespace localname#arity"
 	Keys             []KeyDefinition             // xsl:key declarations
@@ -586,9 +603,26 @@ type GlobalDecl struct {
 	Value   goxpath.Sequence
 }
 
+// templateName returns the name attribute of an xsl:template or
+// xsl:call-template. The names in the XSLT namespace, like
+// xsl:initial-template, have the prefix xsl, whatever prefix elt uses.
+func templateName(elt *goxml.Element) string {
+	name := attrValue(elt, "name")
+	if local, ok := strings.CutPrefix(name, "Q{"+xslNS+"}"); ok {
+		return "xsl:" + local
+	}
+	if prefix, local, ok := strings.Cut(name, ":"); ok && elt.Namespaces[prefix] == xslNS {
+		return "xsl:" + local
+	}
+	return name
+}
+
 func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 	matchAttr := attrValue(elt, "match")
-	nameAttr := attrValue(elt, "name")
+	nameAttr := templateName(elt)
+	if strings.HasPrefix(nameAttr, "xsl:") && nameAttr != "xsl:initial-template" {
+		return fmt.Errorf("XTSE0080: the name of xsl:template name='%s' is in the XSLT namespace (line %d)", nameAttr, elt.Line)
+	}
 	modeAttr := attrValue(elt, "mode")
 
 	if matchAttr == "" && nameAttr == "" {
@@ -1360,7 +1394,7 @@ func compileAttribute(elt *goxml.Element, expandText bool, namespaces map[string
 			break
 		}
 	}
-	return &XSLAttribute{Name: nameAVT, Namespace: nsAVT, Select: sel, Children: children, Separator: sepAVT}, nil
+	return &XSLAttribute{Name: nameAVT, Namespace: nsAVT, Select: sel, Children: children, Separator: sepAVT, namespaces: elt.Namespaces}, nil
 }
 
 // compileParam compiles an xsl:param element.
@@ -1425,7 +1459,7 @@ func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[strin
 
 // compileCallTemplate compiles an xsl:call-template element.
 func compileCallTemplate(elt *goxml.Element, expandText bool, namespaces map[string]string) (*XSLCallTemplate, error) {
-	name := attrValue(elt, "name")
+	name := templateName(elt)
 	if name == "" {
 		return nil, fmt.Errorf("XSLT: xsl:call-template missing name attribute (line %d)", elt.Line)
 	}
@@ -2451,11 +2485,31 @@ func compileResultDocument(elt *goxml.Element, expandText bool, namespaces map[s
 			return nil, fmt.Errorf("XSLT: error parsing format AVT in xsl:result-document: %w", err)
 		}
 	}
-	for _, attr := range outputAttributes {
-		if value := attrValue(elt, attr); value != "" {
-			if instr.output[attr], err = parseAVT(value); err != nil {
-				return nil, fmt.Errorf("XSLT: error parsing %s AVT in xsl:result-document: %w", attr, err)
+	for _, attr := range elt.Attributes() {
+		name := attr.Name
+		if name == "output-version" {
+			name = "version"
+		} else if name == "version" {
+			continue
+		}
+		isDocument := name == "parameter-document"
+		if attr.Namespace != "" || !isDocument && !slices.Contains(outputAttributes, name) {
+			continue
+		}
+		avt := AVT{Parts: []AVTPart{}}
+		if name == "use-character-maps" { // not an attribute value template
+			instr.characterMaps = attr.Value
+			continue
+		}
+		if attr.Value != "" {
+			if avt, err = parseAVT(attr.Value); err != nil {
+				return nil, fmt.Errorf("XSLT: error parsing %s AVT in xsl:result-document: %w", name, err)
 			}
+		}
+		if isDocument {
+			instr.parameterDocument = avt
+		} else {
+			instr.output[name] = avt
 		}
 	}
 	return instr, nil
