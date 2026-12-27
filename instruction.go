@@ -273,7 +273,11 @@ type XSLForEachGroup struct {
 // Corresponds to <xsl:result-document href="...">.
 type XSLResultDocument struct {
 	Href     AVT
+	Format   AVT // AVT → name of an output definition (optional)
 	Children []Instruction
+
+	output     map[string]AVT    // values of the outputAttributes
+	namespaces map[string]string // for the name in Format
 }
 
 // XSLSourceDocument loads an external document and executes its body with

@@ -204,7 +204,8 @@ func init() {
 type TransformResult struct {
 	Document           *goxml.XMLDocument            // primary output
 	SecondaryDocuments map[string]*goxml.XMLDocument // href → document
-	Output             OutputProperties              // xsl:output settings
+	Output             OutputProperties              // output properties of the primary output
+	SecondaryOutputs   map[string]OutputProperties   // href → output properties of the secondary document
 }
 
 // TransformContext holds the state during XSLT transformation.
@@ -222,6 +223,8 @@ type TransformContext struct {
 	MessageHandler     func(text string, terminate bool) // optional callback for xsl:message
 	msgWriter          io.Writer                         // output for xsl:message (default os.Stderr)
 	SecondaryDocuments map[string]*goxml.XMLDocument     // href → secondary result documents
+	primaryOutput      OutputProperties                  // output properties of the primary result
+	secondaryOutputs   map[string]OutputProperties       // href → output properties
 	keyIndexCache      map[string]*keyIndex              // keyName → built index (lazy)
 	documentCache      map[string]*goxml.XMLDocument     // absolute path → loaded document (for document())
 	recursionDepth     int                               // current template recursion depth
@@ -414,6 +417,8 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		MessageHandler:     opts.MessageHandler,
 		msgWriter:          opts.MessageWriter,
 		SecondaryDocuments: make(map[string]*goxml.XMLDocument),
+		primaryOutput:      ss.Output,
+		secondaryOutputs:   make(map[string]OutputProperties),
 		params:             opts.Parameters,
 	}
 
@@ -589,7 +594,8 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	return &TransformResult{
 		Document:           resultDoc,
 		SecondaryDocuments: tc.SecondaryDocuments,
-		Output:             ss.Output,
+		Output:             tc.primaryOutput,
+		SecondaryOutputs:   tc.secondaryOutputs,
 	}, nil
 }
 
@@ -1660,8 +1666,14 @@ func (instr *XSLResultDocument) Execute(ctx *TransformContext) error {
 		return fmt.Errorf("xsl:result-document href: %w", err)
 	}
 
+	output, err := instr.outputProperties(ctx)
+	if err != nil {
+		return err
+	}
+
 	// If href is empty (no href attribute), write to the primary output.
 	if href == "" {
+		ctx.primaryOutput = output
 		for _, child := range instr.Children {
 			if err := child.Execute(ctx); err != nil {
 				return err
@@ -1682,6 +1694,7 @@ func (instr *XSLResultDocument) Execute(ctx *TransformContext) error {
 
 	finishTree(secDoc)
 	ctx.SecondaryDocuments[href] = secDoc
+	ctx.secondaryOutputs[href] = output
 	return nil
 }
 
@@ -2842,9 +2855,14 @@ func SerializeResult(doc *goxml.XMLDocument) string {
 }
 
 // SerializeWithOutput converts a result document to a string using the given output properties.
+// With the method text, this is the text of the document without any escaping,
+// and the other properties have no effect.
 func SerializeWithOutput(doc *goxml.XMLDocument, output OutputProperties) string {
+	if output.Method == "text" {
+		return doc.Stringvalue()
+	}
 	var sb strings.Builder
-	if output.Method != "text" && !output.OmitXMLDeclaration {
+	if !output.OmitXMLDeclaration {
 		sb.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
 		if output.Indent {
 			sb.WriteByte('\n')

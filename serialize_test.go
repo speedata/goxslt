@@ -54,3 +54,16 @@ func TestSerializeEscapingConsistent(t *testing.T) {
 		}
 	}
 }
+
+func TestSerializeText(t *testing.T) {
+	doc, err := goxml.Parse(strings.NewReader(`<x>a&lt;b &amp; "c"<!-- no --><?no no?><y z="no"> &gt;</y></x>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `a<b & "c" >`
+	for _, output := range []OutputProperties{{Method: "text"}, {Method: "text", Indent: true}} {
+		if got := SerializeWithOutput(doc, output); got != want {
+			t.Errorf("%+v: got %q, want %q", output, got, want)
+		}
+	}
+}

@@ -359,18 +359,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return err
 			}
 		case "output":
-			if v := attrValue(elt, "method"); v != "" {
-				cc.ss.Output.Method = v
-			}
-			if v := attrValue(elt, "indent"); v == "yes" {
-				cc.ss.Output.Indent = true
-			}
-			if v := attrValue(elt, "version"); v != "" {
-				cc.ss.Output.Version = v
-			}
-			if v := attrValue(elt, "omit-xml-declaration"); v != "" {
-				cc.ss.Output.OmitXMLDeclaration = (v == "yes")
-			}
+			cc.compileOutput(elt)
 		case "function":
 			if err := cc.compileFunction(elt); err != nil {
 				return err
@@ -540,14 +529,6 @@ func (cc *compileContext) processInclude(elt *goxml.Element) error {
 	return nil
 }
 
-// OutputProperties holds xsl:output settings.
-type OutputProperties struct {
-	Method             string // "xml", "html", "text"
-	Indent             bool
-	Version            string
-	OmitXMLDeclaration bool // omit-xml-declaration="yes" → true
-}
-
 // FunctionDef holds a compiled xsl:function definition.
 type FunctionDef struct {
 	Namespace string          // resolved namespace URI
@@ -561,8 +542,9 @@ type FunctionDef struct {
 type Stylesheet struct {
 	DefaultMode      *Mode
 	Modes            map[string]*Mode
-	UndeclaredMode   *Mode // templates with mode="#all", for modes no template or xsl:mode names
-	Output           OutputProperties
+	UndeclaredMode   *Mode                        // templates with mode="#all", for modes no template or xsl:mode names
+	Output           OutputProperties             // the unnamed output definition
+	namedOutputs     map[string]*OutputProperties // xsl:output declarations with a name, by expanded name
 	NamedTemplates   map[string]*TemplateBody
 	Functions        map[string]*FunctionDef     // key = "namespace localname#arity"
 	Keys             []KeyDefinition             // xsl:key declarations
@@ -2429,7 +2411,20 @@ func compileResultDocument(elt *goxml.Element, expandText bool, namespaces map[s
 	if err != nil {
 		return nil, err
 	}
-	return &XSLResultDocument{Href: hrefAVT, Children: children}, nil
+	instr := &XSLResultDocument{Href: hrefAVT, Children: children, namespaces: elt.Namespaces, output: make(map[string]AVT)}
+	if format := attrValue(elt, "format"); format != "" {
+		if instr.Format, err = parseAVT(format); err != nil {
+			return nil, fmt.Errorf("XSLT: error parsing format AVT in xsl:result-document: %w", err)
+		}
+	}
+	for _, attr := range outputAttributes {
+		if value := attrValue(elt, attr); value != "" {
+			if instr.output[attr], err = parseAVT(value); err != nil {
+				return nil, fmt.Errorf("XSLT: error parsing %s AVT in xsl:result-document: %w", attr, err)
+			}
+		}
+	}
+	return instr, nil
 }
 
 // compileSourceDocument compiles an xsl:source-document instruction.

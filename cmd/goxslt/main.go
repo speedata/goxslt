@@ -123,7 +123,7 @@ func main() {
 
 	// Write secondary documents (xsl:result-document).
 	for href, doc := range transformResult.SecondaryDocuments {
-		secResult := goxslt.SerializeWithOutput(doc, transformResult.Output)
+		secResult := goxslt.SerializeWithOutput(doc, transformResult.SecondaryOutputs[href])
 		secPath := href
 		if outputPath != "" {
 			secPath = filepath.Join(filepath.Dir(outputPath), href)

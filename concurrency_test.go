@@ -12,23 +12,31 @@ import (
 // transformWith compiles a stylesheet, runs it against a source document and
 // returns the serialized result.
 func transformWith(xslt, xml string) (string, error) {
+	result, err := transformDocs(xslt, xml)
+	if err != nil {
+		return "", err
+	}
+	return SerializeResult(result.Document), nil
+}
+
+func transformDocs(xslt, xml string) (*TransformResult, error) {
 	sourceDoc, err := goxml.Parse(strings.NewReader(xml))
 	if err != nil {
-		return "", fmt.Errorf("parsing source: %w", err)
+		return nil, fmt.Errorf("parsing source: %w", err)
 	}
 	xsltDoc, err := goxml.Parse(strings.NewReader(xslt))
 	if err != nil {
-		return "", fmt.Errorf("parsing stylesheet: %w", err)
+		return nil, fmt.Errorf("parsing stylesheet: %w", err)
 	}
 	ss, err := Compile(xsltDoc)
 	if err != nil {
-		return "", fmt.Errorf("compiling: %w", err)
+		return nil, fmt.Errorf("compiling: %w", err)
 	}
 	result, err := Transform(ss, sourceDoc)
 	if err != nil {
-		return "", fmt.Errorf("transforming: %w", err)
+		return nil, fmt.Errorf("transforming: %w", err)
 	}
-	return SerializeResult(result.Document), nil
+	return result, nil
 }
 
 // labelStylesheet builds a stylesheet whose my:label() function returns label.
