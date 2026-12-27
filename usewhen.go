@@ -393,8 +393,8 @@ func (cc *compileContext) markStatic(elt *goxml.Element, decl *GlobalDecl) {
 
 // checkStaticParam reports an error if the value of a static parameter for the
 // transformation is not the one the stylesheet was compiled with.
-func (ss *Stylesheet) checkStaticParam(name string, opts TransformOptions) error {
-	value, ok := opts.Parameters[name]
+func (ss *Stylesheet) checkStaticParam(name string, params map[string]goxpath.Sequence) error {
+	value, ok := params[name]
 	if !ok {
 		return nil
 	}

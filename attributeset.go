@@ -209,18 +209,6 @@ func (tc *TransformContext) applyAttributeSets(names []string) error {
 	return tc.expandAttributeSets(names)
 }
 
-// enterGlobalScope starts a variable scope for a declaration that is evaluated
-// in the middle of a template: global variables are not shadowed by local ones
-// of the same name. The returned function restores the previous scope.
-func (tc *TransformContext) enterGlobalScope() func() {
-	origCtx := tc.XPath.Ctx
-	tc.XPath.Ctx = goxpath.CopyContext(origCtx)
-	for name, val := range tc.globalVars {
-		tc.XPath.SetVariable(name, val)
-	}
-	return func() { tc.XPath.Ctx = origCtx }
-}
-
 func (tc *TransformContext) expandAttributeSets(names []string) error {
 	for _, name := range names {
 		as, ok := tc.Stylesheet.AttributeSets[name]

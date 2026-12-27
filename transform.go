@@ -189,8 +189,14 @@ func init() {
 					ns = uri
 				}
 			}
-			available := ctx.FunctionExists(ns, local)
-			return goxpath.Sequence{available}, nil
+			if len(args) == 1 {
+				return goxpath.Sequence{ctx.FunctionExists(ns, local)}, nil
+			}
+			arity, err := goxpath.NumberValue(args[1])
+			if err != nil {
+				return nil, err
+			}
+			return goxpath.Sequence{ctx.FunctionArityExists(ns, local, int(arity))}, nil
 		},
 	})
 	goxpath.RegisterFunction(&goxpath.Function{
@@ -247,7 +253,9 @@ type TransformContext struct {
 	CurrentRule        *Rule                             // currently executing template rule (for xsl:next-match)
 	tunnelParams       map[string]goxpath.Sequence       // tunnel parameters passed to the current template (tunnel.go)
 	builtInParams      map[string]goxpath.Sequence       // parameters that the running built-in rule passes on
-	globalVars         map[string]goxpath.Sequence       // values of global variables and params (for attribute sets and keys)
+	globals            map[string]*globalVar             // global variables and params by name (globals.go)
+	globalCtx          *goxpath.Context                  // initial XPath context, for the evaluation of globals
+	params             map[string]goxpath.Sequence       // TransformOptions.Parameters
 	lastAtomic         map[goxml.Appender]atomicMark     // per node-content output: shape after its last atomic value
 }
 
@@ -430,6 +438,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		MessageHandler:     opts.MessageHandler,
 		msgWriter:          opts.MessageWriter,
 		SecondaryDocuments: make(map[string]*goxml.XMLDocument),
+		params:             opts.Parameters,
 	}
 
 	// Set up XPath evaluation for match pattern predicates.
@@ -461,9 +470,6 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	// so that function prefixes can be resolved.
 	maps.Copy(xp.Ctx.Namespaces, ss.Namespaces)
 
-	// Register key() and document() functions BEFORE processing global
-	// variables, because a global variable's select expression may call
-	// these functions (e.g. document('') in key-066).
 	tc.keyIndexCache = make(map[string]*keyIndex)
 	tc.documentCache = make(map[string]*goxml.XMLDocument)
 	tc.registerKeyFunction(ss)
@@ -471,29 +477,8 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	tc.registerIDFunction()
 	tc.registerUnparsedTextFunction()
 
-	// Process global params and variables in declaration order so that
-	// a param default can reference a preceding variable and vice versa.
-	for _, decl := range ss.GlobalDecls {
-		if err := tc.withStaticContext(decl.BaseURI, decl.DefaultCollation, func() error { return tc.evalGlobalDecl(decl, opts) }); err != nil {
-			return nil, err
-		}
-	}
-
-	// Remember the global values: attribute sets and keys see only these.
-	if len(ss.AttributeSets) > 0 || len(ss.Keys) > 0 {
-		tc.globalVars = make(map[string]goxpath.Sequence, len(ss.GlobalDecls))
-		for _, decl := range ss.GlobalDecls {
-			name := declName(decl)
-			if val, ok := xp.GetVariable(name); ok {
-				tc.globalVars[name] = val
-			}
-		}
-	}
-
 	// Set up key lookup for match pattern key() support.
 	if len(ss.Keys) > 0 {
-		tc.keyIndexCache = make(map[string]*keyIndex)
-
 		matchCtx.KeyLookup = func(keyName, valueExpr string, ns map[string]string) []goxml.XMLNode {
 			idx, ok := tc.keyIndexCache[keyName]
 			if !ok {
@@ -513,8 +498,6 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		}
 	}
 
-	// (key() and document() are registered earlier, before global variable processing)
-
 	// Register stylesheet functions with the XPath evaluator.
 	for _, fdef := range ss.Functions {
 		tc.XPath.Ctx.RegisterFunction(&goxpath.Function{
@@ -531,10 +514,9 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 				defer func() { tc.recursionDepth-- }()
 				// Functions do not see the tunnel parameters of their caller.
 				defer tc.enterTemplate(nil)()
-				// Isolate variable scope.
+				// The body sees the global variables, but not those of the caller.
 				origCtx := tc.XPath.Ctx
-				newCtx := goxpath.CopyContext(origCtx)
-				tc.XPath.Ctx = newCtx
+				tc.enterGlobalScope()
 				tc.setCurrentGroup(nil)
 
 				// Bind positional parameters with optional type coercion.
@@ -576,6 +558,12 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 				return seq, nil
 			},
 		})
+	}
+
+	// The declarations can use everything that is set up above, such as
+	// functions and keys.
+	if err := tc.evalGlobals(); err != nil {
+		return nil, err
 	}
 
 	// Start transformation.
@@ -751,10 +739,10 @@ func (tc *TransformContext) bestRule(eligible func(*Rule) bool) *Rule {
 }
 
 // evalGlobalDecl binds a global parameter or variable.
-func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl, opts TransformOptions) error {
+func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl) error {
 	if decl.Static {
 		if decl.IsParam {
-			if err := tc.Stylesheet.checkStaticParam(decl.Param.Name, opts); err != nil {
+			if err := tc.Stylesheet.checkStaticParam(decl.Param.Name, tc.params); err != nil {
 				return err
 			}
 		}
@@ -765,7 +753,7 @@ func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl, opts TransformOption
 		return decl.Var.Execute(tc)
 	}
 	var values map[string]goxpath.Sequence
-	if val, ok := opts.Parameters[decl.Param.Name]; ok {
+	if val, ok := tc.params[decl.Param.Name]; ok {
 		values = map[string]goxpath.Sequence{decl.Param.Name: decl.Param.As.externalValue(val)}
 	} else if decl.Param.Required {
 		return missingParamError("XTDE0050", decl.Param.Name)

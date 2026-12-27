@@ -177,8 +177,8 @@ func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*
 	return ss, nil
 }
 
-// finalizeStylesheet computes rankings after compilation and sorts global
-// declarations by dependency order.
+// finalizeStylesheet computes rankings after compilation and removes overridden
+// global declarations.
 func finalizeStylesheet(ss *Stylesheet) {
 	ss.DefaultMode.ComputeRankings()
 	ss.UndeclaredMode.ComputeRankings()
@@ -186,7 +186,6 @@ func finalizeStylesheet(ss *Stylesheet) {
 		m.ComputeRankings()
 	}
 	dropOverriddenDecls(ss)
-	sortGlobalDecls(ss)
 }
 
 // dropOverriddenDecls removes the global declarations that a later one with the
@@ -206,143 +205,11 @@ func dropOverriddenDecls(ss *Stylesheet) {
 	ss.GlobalDecls = kept
 }
 
-// sortGlobalDecls performs a topological sort of global declarations so that
-// variables/params referenced by a declaration are evaluated first.
-// This handles cases like <xsl:variable name="e6" select="20 to $limit"/>
-// declared before <xsl:param name="limit" select="29"/>.
-func sortGlobalDecls(ss *Stylesheet) {
-	// The references in the content are found by their name only, so a local
-	// variable can look like a global one. If that results in a cycle, only the
-	// select expressions count.
-	sorted, ok := sortedDecls(ss.GlobalDecls, func(d GlobalDecl) string { return declSelect(d) + "\n" + d.content })
-	if !ok {
-		sorted, ok = sortedDecls(ss.GlobalDecls, declSelect)
-	}
-	if ok {
-		ss.GlobalDecls = sorted
-	}
-	// Otherwise keep the original order and let the runtime report the error.
-}
-
-// sortedDecls returns decls in an order in which each declaration comes after
-// those that its expressions refer to. It returns false if there is a cycle.
-func sortedDecls(decls []GlobalDecl, expressions func(GlobalDecl) string) ([]GlobalDecl, bool) {
-	n := len(decls)
-
-	// Build name → index map.
-	nameIdx := make(map[string]int, n)
-	for i, d := range decls {
-		nameIdx[declName(d)] = i
-	}
-
-	// Build adjacency: deps[i] = set of indices that decl i depends on.
-	deps := make([]map[int]bool, n)
-	for i, d := range decls {
-		deps[i] = make(map[int]bool)
-		exprs := expressions(d)
-		if !strings.Contains(exprs, "$") {
-			continue
-		}
-		for name, j := range nameIdx {
-			if j != i && exprReferencesVar(exprs, name) {
-				deps[i][j] = true
-			}
-		}
-	}
-
-	// Kahn's algorithm for topological sort.
-	inDeg := make([]int, n)
-	for i := range deps {
-		inDeg[i] = len(deps[i])
-	}
-
-	// Reverse adjacency for efficient processing.
-	revDeps := make([][]int, n)
-	for i, dset := range deps {
-		for j := range dset {
-			revDeps[j] = append(revDeps[j], i)
-		}
-	}
-
-	var queue []int
-	for i := range n {
-		if inDeg[i] == 0 {
-			queue = append(queue, i)
-		}
-	}
-
-	sorted := make([]GlobalDecl, 0, n)
-	for len(queue) > 0 {
-		idx := queue[0]
-		queue = queue[1:]
-		sorted = append(sorted, decls[idx])
-		for _, dep := range revDeps[idx] {
-			inDeg[dep]--
-			if inDeg[dep] == 0 {
-				queue = append(queue, dep)
-			}
-		}
-	}
-
-	return sorted, len(sorted) == n
-}
-
-// contentExpressions returns the attribute values and text nodes in the content
-// of a global declaration, that is all places where a variable can be used.
-func contentExpressions(elt *goxml.Element) string {
-	var sb strings.Builder
-	var collect func(*goxml.Element)
-	collect = func(e *goxml.Element) {
-		for _, child := range e.Children() {
-			switch c := child.(type) {
-			case *goxml.Element:
-				for _, attr := range c.Attributes() {
-					sb.WriteString(attr.Value)
-					sb.WriteByte('\n')
-				}
-				collect(c)
-			case goxml.CharData:
-				sb.WriteString(c.Contents)
-				sb.WriteByte('\n')
-			}
-		}
-	}
-	collect(elt)
-	return sb.String()
-}
-
 func declName(d GlobalDecl) string {
 	if d.IsParam {
 		return d.Param.Name
 	}
 	return d.Var.Name
-}
-
-func declSelect(d GlobalDecl) string {
-	if d.IsParam {
-		return d.Param.Select
-	}
-	return d.Var.Select
-}
-
-// exprReferencesVar checks whether an XPath expression references $name.
-func exprReferencesVar(expr, name string) bool {
-	prefix := "$" + name
-	for i := 0; i < len(expr); i++ {
-		idx := strings.Index(expr[i:], prefix)
-		if idx < 0 {
-			return false
-		}
-		pos := i + idx + len(prefix)
-		if pos >= len(expr) {
-			return true
-		}
-		if !isXPathNameChar(expr[pos]) {
-			return true
-		}
-		i = i + idx + 1
-	}
-	return false
 }
 
 // CompileFile compiles an XSLT stylesheet from a file path, enabling
@@ -525,7 +392,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return err
 			}
 			cc.ss.GlobalParams = append(cc.ss.GlobalParams, p)
-			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt), content: contentExpressions(elt)})
+			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt)})
 			cc.markStatic(elt, &cc.ss.GlobalDecls[len(cc.ss.GlobalDecls)-1])
 		case "variable":
 			v, err := compileVariable(elt)
@@ -537,7 +404,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return fmt.Errorf("XPST0008: global variable $%s references itself in its own definition (line %d)", v.Name, elt.Line)
 			}
 			cc.ss.GlobalVars = append(cc.ss.GlobalVars, *v)
-			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt), content: contentExpressions(elt)})
+			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt)})
 			cc.markStatic(elt, &cc.ss.GlobalDecls[len(cc.ss.GlobalDecls)-1])
 		case "key":
 			name := attrValue(elt, "name")
@@ -697,7 +564,7 @@ type Stylesheet struct {
 	UndeclaredMode   *Mode // templates with mode="#all", for modes no template or xsl:mode names
 	Output           OutputProperties
 	NamedTemplates   map[string]*TemplateBody
-	Functions        map[string]*FunctionDef     // key = "namespace localname"
+	Functions        map[string]*FunctionDef     // key = "namespace localname#arity"
 	Keys             []KeyDefinition             // xsl:key declarations
 	Namespaces       map[string]string           // prefix → URI from root element
 	ResultNamespaces map[string]string           // prefix → URI to propagate to output elements
@@ -721,7 +588,6 @@ type GlobalDecl struct {
 	DefaultCollation goxpath.Collation // default collation of the declaration
 	Static           bool              // static="yes": Value has been computed during compilation
 	Value            goxpath.Sequence
-	content          string // see contentExpressions
 }
 
 func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
@@ -1713,7 +1579,8 @@ func (cc *compileContext) compileFunction(elt *goxml.Element) error {
 		return err
 	}
 
-	cc.ss.Functions[ns+" "+localName] = &FunctionDef{
+	// Functions with different numbers of parameters are different functions.
+	cc.ss.Functions[fmt.Sprintf("%s %s#%d", ns, localName, len(body.Params))] = &FunctionDef{
 		Namespace: ns,
 		LocalName: localName,
 		Params:    body.Params,
