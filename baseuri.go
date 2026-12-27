@@ -107,6 +107,7 @@ func staticBaseURI(moduleURI string, elt *goxml.Element) string {
 // context: with an xml:base or a default-collation attribute or with namespace
 // declarations.
 type staticContext struct {
+	location
 	Base         string // the xml:base value, relative to the enclosing base URI, or ""
 	Scope        staticScope
 	Instructions []Instruction
@@ -115,7 +116,7 @@ type staticContext struct {
 func (s *staticContext) Execute(tc *TransformContext) error {
 	return tc.withStaticContext(s.Base, s.Scope, func() error {
 		for _, instr := range s.Instructions {
-			if err := instr.Execute(tc); err != nil {
+			if err := tc.run(instr); err != nil {
 				return err
 			}
 		}
@@ -123,10 +124,13 @@ func (s *staticContext) Execute(tc *TransformContext) error {
 	})
 }
 
-// wrapStaticContext returns instr in a staticContext if elt changes the static
-// context. xsl:on-empty and xsl:on-non-empty keep their type,
+// wrapStaticContext gives instr the location of elt and returns it in a
+// staticContext if elt changes the static context. xsl:on-empty and xsl:on-non-empty keep their type,
 // wrapConditionalContent looks for them.
 func wrapStaticContext(elt *goxml.Element, instr Instruction) Instruction {
+	if l, ok := instr.(locatable); ok {
+		l.setLocation(elementLocation(elt))
+	}
 	base, _ := xmlBase(elt)
 	scope := ownScope(elt)
 	if base == "" && scope.isEmpty() {

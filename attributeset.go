@@ -220,7 +220,7 @@ func (tc *TransformContext) expandAttributeSets(names []string) error {
 			}
 			err := tc.withStaticContext(decl.BaseURI, decl.scope, func() error {
 				for _, instr := range decl.Attributes {
-					if err := instr.Execute(tc); err != nil {
+					if err := tc.run(instr); err != nil {
 						return fmt.Errorf("xsl:attribute-set '%s': %w", name, err)
 					}
 				}

@@ -239,7 +239,26 @@ func (cc *compileContext) evalStatic(elt *goxml.Element, expr string) (goxpath.S
 	for name, v := range cc.static {
 		xp.SetVariable(name, v.value)
 	}
+	if err := cc.checkStatic(elt, expr); err != nil {
+		return nil, err
+	}
 	return xp.Evaluate(expr)
+}
+
+// checkStatic raises XPST0008 if a static expression that belongs to elt uses a
+// variable that is not static or not declared yet.
+func (cc *compileContext) checkStatic(elt *goxml.Element, expr string) error {
+	free, err := goxpath.FreeVariables(expr)
+	if err != nil {
+		return err
+	}
+	for _, name := range free {
+		canonical, ok := canonicalVariableName(name, elt.Namespaces)
+		if _, declared := cc.static[canonical]; !ok || !declared {
+			return goxpath.NewXPathError("XPST0008", fmt.Sprintf("the static variable $%s is not declared at this point", name))
+		}
+	}
+	return nil
 }
 
 // loadModule loads and prepares the module that the xsl:import or xsl:include
@@ -293,9 +312,10 @@ func (cc *compileContext) declareStatic(elt *goxml.Element, topLevel bool) error
 	if !topLevel {
 		return fmt.Errorf("XTSE0090: only a global xsl:%s can be static (line %d)", elt.Name, elt.Line)
 	}
-	name, isParam := attrValue(elt, "name"), elt.Name == "param"
-	if name == "" {
-		return nil // reported when the declaration is compiled
+	isParam := elt.Name == "param"
+	name, err := variableName(elt)
+	if err != nil {
+		return err
 	}
 	for _, child := range elt.Children() {
 		if cd, ok := child.(goxml.CharData); ok && strings.TrimSpace(cd.Contents) == "" {
@@ -357,7 +377,7 @@ func (cc *compileContext) staticValue(elt *goxml.Element, name string, isParam b
 	}
 
 	var value goxpath.Sequence
-	supplied, ok := cc.opts.StaticParameters[name]
+	supplied, ok := suppliedParam(cc.opts.StaticParameters, name, strings.TrimSpace(attrValue(elt, "name")))
 	switch {
 	case isParam && ok:
 		value = as.externalValue(supplied)
@@ -395,13 +415,13 @@ func (cc *compileContext) markStatic(elt *goxml.Element, decl *GlobalDecl) {
 
 // checkStaticParam reports an error if the value of a static parameter for the
 // transformation is not the one the stylesheet was compiled with.
-func (ss *Stylesheet) checkStaticParam(name string, params map[string]goxpath.Sequence) error {
-	value, ok := params[name]
+func (ss *Stylesheet) checkStaticParam(p *TemplateParam, params map[string]goxpath.Sequence) error {
+	value, ok := suppliedParam(params, p.Name, p.written)
 	if !ok {
 		return nil
 	}
-	if compiled, ok := ss.staticParams[name]; ok && reflect.DeepEqual(compiled, value) {
+	if compiled, ok := suppliedParam(ss.staticParams, p.Name, p.written); ok && reflect.DeepEqual(compiled, value) {
 		return nil
 	}
-	return fmt.Errorf("XSLT: $%s is a static parameter, its value must be set in CompileOptions.StaticParameters", name)
+	return fmt.Errorf("XSLT: $%s is a static parameter, its value must be set in CompileOptions.StaticParameters", p.written)
 }

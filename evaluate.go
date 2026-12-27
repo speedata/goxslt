@@ -17,6 +17,7 @@ import (
 
 // XSLEvaluate corresponds to <xsl:evaluate xpath="...">.
 type XSLEvaluate struct {
+	location
 	XPath            string // XPath expression that returns the target expression
 	ContextItem      string // optional XPath expression
 	NamespaceContext string // optional XPath expression, returns a node
@@ -25,7 +26,6 @@ type XSLEvaluate struct {
 	SchemaAware      *AVT   // checked, but there are no schemas
 	As               *SequenceType
 	Params           []XSLWithParam
-	paramNames       []string // expanded names of Params
 }
 
 // maxEvaluated is the number of target expressions that a transformation keeps
@@ -82,7 +82,6 @@ func compileEvaluate(elt *goxml.Element, expandText bool, namespaces map[string]
 		return nil, fmt.Errorf("XTSE0010: xsl:evaluate missing xpath attribute (line %d)", elt.Line)
 	}
 
-	seen := make(map[string]bool)
 	for _, child := range elt.Children() {
 		switch c := child.(type) {
 		case goxml.CharData:
@@ -93,15 +92,6 @@ func compileEvaluate(elt *goxml.Element, expandText bool, namespaces map[string]
 			if c.Namespaces[c.Prefix] != xslNS || c.Name != "with-param" && c.Name != "fallback" {
 				return nil, fmt.Errorf("XTSE0010: %s is not allowed in xsl:evaluate (line %d)", c.Name, c.Line)
 			}
-			if c.Name != "with-param" {
-				continue
-			}
-			name := expandVariableName(attrValue(c, "name"), c.Namespaces)
-			if seen[name] {
-				return nil, fmt.Errorf("XTSE0670: xsl:evaluate has two parameters with the name $%s (line %d)", attrValue(c, "name"), c.Line)
-			}
-			seen[name] = true
-			instr.paramNames = append(instr.paramNames, name)
 		}
 	}
 	var err error
@@ -145,6 +135,12 @@ func (instr *XSLEvaluate) Execute(ctx *TransformContext) error {
 	if err != nil {
 		return fmt.Errorf("XTDE3160: xsl:evaluate: the target expression {%s} is not valid: %w", target, err)
 	}
+	// Undeclared variables are an error also in parts that are not evaluated.
+	for _, name := range expr.FreeVariables() {
+		if _, ok, _ := xpCtx.LookupVariable(name); !ok {
+			return fmt.Errorf("XTDE3160: xsl:evaluate: the target expression {%s} is not valid: XPST0008: variable $%s is not declared", target, name)
+		}
+	}
 	result, err := expr.Evaluate(xpCtx)
 	if isStaticError(err) {
 		return fmt.Errorf("XTDE3160: xsl:evaluate: the target expression {%s} is not valid: %w", target, err)
@@ -162,8 +158,7 @@ func (instr *XSLEvaluate) Execute(ctx *TransformContext) error {
 }
 
 // isStaticError reports whether err is a static error of the target expression.
-// goxpath finds undeclared variables, unknown functions and prefixes during the
-// evaluation. An error from the body of a stylesheet function is wrapped, it
+// goxpath finds unknown functions and prefixes during the evaluation. An error from the body of a stylesheet function is wrapped, it
 // does not make the target expression invalid.
 func isStaticError(err error) bool {
 	xerr, ok := err.(*goxpath.XPathError)
@@ -216,7 +211,8 @@ func (instr *XSLEvaluate) context(ctx *TransformContext) (*goxpath.Context, erro
 	xpCtx.ClearVariables()
 	targetNamespaces := xpCtx.Namespaces
 	xpCtx.LookupVariable = func(name string) (goxpath.Sequence, bool, error) {
-		value, ok := params[expandVariableName(name, targetNamespaces)]
+		name, _ = canonicalVariableName(name, targetNamespaces)
+		value, ok := params[name]
 		return value, ok, nil
 	}
 
@@ -260,11 +256,11 @@ func (instr *XSLEvaluate) context(ctx *TransformContext) (*goxpath.Context, erro
 	return xpCtx, nil
 }
 
-// params returns the variables of the target expression by expanded name. Those
+// params returns the variables of the target expression by canonical name. Those
 // in the with-params map override those of xsl:with-param.
 func (instr *XSLEvaluate) params(ctx *TransformContext) (map[string]goxpath.Sequence, error) {
 	params := make(map[string]goxpath.Sequence)
-	for i, wp := range instr.Params {
+	for _, wp := range instr.Params {
 		if wp.Tunnel != "" {
 			continue // there is no template that could use it
 		}
@@ -272,7 +268,7 @@ func (instr *XSLEvaluate) params(ctx *TransformContext) (map[string]goxpath.Sequ
 		if err != nil {
 			return nil, fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
 		}
-		params[instr.paramNames[i]] = value
+		params[wp.Name] = value
 	}
 	if instr.WithParams == "" {
 		return params, nil
@@ -294,7 +290,8 @@ func (instr *XSLEvaluate) params(ctx *TransformContext) (map[string]goxpath.Sequ
 		if !ok {
 			return nil, fmt.Errorf("with-params='%s': %w", instr.WithParams, errType)
 		}
-		params[clarkName(name.Namespace, name.Localname)] = entry.Value
+		canonical, _ := canonicalVariableName("Q{"+name.Namespace+"}"+name.Localname, nil)
+		params[canonical] = entry.Value
 	}
 	return params, nil
 }

@@ -56,7 +56,7 @@ func expandSimplified(doc *goxml.XMLDocument) (*goxml.XMLDocument, error) {
 	template := newElement("template", "match", "/")
 	template.Append(root)
 	stylesheet.Append(template)
-	expanded := &goxml.XMLDocument{}
+	expanded := &goxml.XMLDocument{DocumentURI: doc.DocumentURI, BaseURI: doc.BaseURI}
 	expanded.Append(stylesheet)
 	return expanded, nil
 }

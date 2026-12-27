@@ -16,14 +16,14 @@ import (
 // to the current template. The map is shared between templates and must not be
 // changed: an instruction that adds parameters makes a new one.
 
-// tunnelName returns the expanded name of the parameter that elt (xsl:param or
+// tunnelName returns the canonical name of the parameter that elt (xsl:param or
 // xsl:with-param) declares or passes, or "" if it is no tunnel parameter.
 func tunnelName(elt *goxml.Element) (string, error) {
 	tunnel, err := booleanAttr(elt, "xsl:"+elt.Name, "tunnel", false)
 	if err != nil || !tunnel {
 		return "", err
 	}
-	return expandVariableName(attrValue(elt, "name"), elt.Namespaces), nil
+	return variableName(elt)
 }
 
 // rejectTunnelParams reports a tunnel parameter where only templates may
@@ -55,7 +55,7 @@ func (ctx *TransformContext) evalWithParams(withParams []XSLWithParam) (values, 
 	for _, wp := range withParams {
 		val, err := ctx.evalBindingIn(wp.scope, wp.Select, wp.Children, wp.As, "XTTE0570")
 		if err != nil {
-			return nil, nil, fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err)
+			return nil, nil, locate(fmt.Errorf("xsl:with-param name='%s': %w", wp.Name, err), wp.location)
 		}
 		if wp.Tunnel == "" {
 			if values == nil {
@@ -166,7 +166,10 @@ func checkCall(call *goxml.Element, tmpl *TemplateBody, compat bool) error {
 		if tunnel != "" {
 			continue
 		}
-		name := attrValue(wp, "name")
+		name, err := variableName(wp)
+		if err != nil {
+			return err
+		}
 		passed[name] = true
 		if !declared[name] && !compat {
 			return fmt.Errorf("XTSE0680: template '%s' has no parameter $%s (line %d)", attrValue(call, "name"), name, wp.Line)

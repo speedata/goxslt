@@ -81,6 +81,7 @@ func compileExtensionElement(elt *goxml.Element, expandText bool, namespaces map
 
 // unsupportedExtension is an extension element without xsl:fallback.
 type unsupportedExtension struct {
+	location
 	name string
 	line int
 }

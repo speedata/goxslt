@@ -93,6 +93,7 @@ func TestEvaluate(t *testing.T) {
 		{"no target expression", "", `<xsl:evaluate xpath="()"/>`, "XPTY0004"},
 		{"two target expressions", "", `<xsl:evaluate xpath="'1', '2'"/>`, "XPTY0004"},
 		{"syntax error", "", eval("1 +", "", ""), "XTDE3160"},
+		{"undeclared variable that is not evaluated", "", eval("if (true()) then 1 else $u", "", ""), "XTDE3160"},
 		{"empty expression", "", eval("", "", ""), "XTDE3160"},
 		{"dynamic error", "", eval("1 idiv 0", "", ""), "FOAR0001"},
 		{"catch static error", "", `<xsl:try>` + eval("1 +", "", "") + `<xsl:catch errors="*:XTDE3160">c</xsl:catch></xsl:try>`, `<out>c</out>`},

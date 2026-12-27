@@ -124,17 +124,20 @@ func (r *Rule) compareComputedRank(other *Rule) int {
 
 // TemplateParam is a declared parameter on a named template.
 type TemplateParam struct {
-	Name     string
+	location
+	Name     string // see variableName
 	Select   string
 	Children []Instruction
 	As       *SequenceType // optional type declaration (as attribute)
-	Tunnel   string        // expanded name of a tunnel parameter, otherwise ""
+	Tunnel   string        // canonical name of a tunnel parameter, otherwise ""
 	Required bool          // required="yes"
 	scope    staticScope   // what the element changes
+	written  string        // the name attribute
 }
 
 // TemplateBody represents the body of an xsl:template.
 type TemplateBody struct {
+	location
 	Name         string          // optional template name
 	Params       []TemplateParam // declared xsl:param elements
 	Instructions []Instruction   // compiled instruction tree (after params)

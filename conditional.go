@@ -16,6 +16,7 @@ import (
 // together: first the ordinary instructions, then, depending on whether their
 // result is empty, the xsl:on-empty or the xsl:on-non-empty instructions.
 type XSLConditionalContent struct {
+	location
 	Children []Instruction
 
 	// snapshotVars is set if a variable binding follows an xsl:on-non-empty.
@@ -70,7 +71,7 @@ func (instr *XSLConditionalContent) Execute(ctx *TransformContext) error {
 				}
 				continue
 			}
-			if err := child.Execute(ctx); err != nil {
+			if err := ctx.run(child); err != nil {
 				return err
 			}
 		}

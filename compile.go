@@ -17,36 +17,6 @@ const xslNS = "http://www.w3.org/1999/XSL/Transform"
 
 const xsNS = "http://www.w3.org/2001/XMLSchema"
 
-// variableRefersToSelf checks if an XPath expression references $name.
-// This is a simple scan that looks for $name followed by a non-identifier character
-// (or end of string), to detect self-referencing global variables (XPST0008).
-func variableRefersToSelf(name, expr string) bool {
-	prefix := "$" + name
-	for i := 0; i < len(expr); i++ {
-		idx := strings.Index(expr[i:], prefix)
-		if idx < 0 {
-			return false
-		}
-		pos := i + idx + len(prefix)
-		if pos >= len(expr) {
-			return true // $name at end of expression
-		}
-		ch := expr[pos]
-		// If next char is not a valid name character, it's a reference.
-		if !isXPathNameChar(ch) {
-			return true
-		}
-		i = i + idx + 1
-	}
-	return false
-}
-
-// isXPathNameChar returns true if ch can continue an XPath name.
-func isXPathNameChar(ch byte) bool {
-	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-		(ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' || ch == ':'
-}
-
 // compileContext holds state during stylesheet compilation, including
 // import precedence tracking, cycle detection, and base path for href resolution.
 // allModeRule stores a template rule declared with mode="#all" so it can be
@@ -178,6 +148,9 @@ func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*
 	if err := cc.checkCallParams(); err != nil {
 		return nil, err
 	}
+	if err := cc.checkVariables(); err != nil {
+		return nil, err
+	}
 	if root, err := prepared.Root(); err == nil {
 		ss.version1 = effectiveVersion(root) == 1
 	}
@@ -303,10 +276,11 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 
 	cc.modules = append(cc.modules, root)
 
-	// Read expand-text from root element (XSLT 3.0 Text Value Templates).
-	if isYes(attrValue(root, "expand-text")) {
-		cc.expandText = true
-	}
+	// Read expand-text from root element (XSLT 3.0 Text Value Templates). It
+	// does not apply to the modules that this one imports or includes.
+	savedExpandText := cc.expandText
+	defer func() { cc.expandText = savedExpandText }()
+	cc.expandText = isYes(attrValue(root, "expand-text"))
 
 	// Copy namespace declarations from the root element so that
 	// functions and XPath expressions can resolve prefixes.
@@ -393,10 +367,6 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			v, err := compileVariable(elt)
 			if err != nil {
 				return err
-			}
-			// XPST0008: A global variable must not reference itself in its own select expression.
-			if v.Select != "" && variableRefersToSelf(v.Name, v.Select) {
-				return fmt.Errorf("XPST0008: global variable $%s references itself in its own definition (line %d)", v.Name, elt.Line)
 			}
 			cc.ss.GlobalVars = append(cc.ss.GlobalVars, *v)
 			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), scope: declarationScope(elt)})
@@ -622,6 +592,8 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 	body.BaseURI = staticBaseURI(cc.moduleURI, elt)
 	body.scope = declarationScope(elt)
 
+	body.setLocation(elementLocation(elt))
+
 	// Parse optional as attribute for return type checking.
 	if asStr := attrValue(elt, "as"); asStr != "" {
 		asType, asErr := parseSequenceType(asStr, patternNamespaces(elt))
@@ -778,13 +750,13 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 				return nil, err
 			}
 		}
-		var sep *string
-		for _, attr := range elt.Attributes() {
-			if attr.Name == "separator" && attr.Namespace == "" {
-				v := attr.Value
-				sep = &v
-				break
+		var sep *AVT
+		if hasAttr(elt, "separator") {
+			avt, err := parseAVT(attrValue(elt, "separator"))
+			if err != nil {
+				return nil, fmt.Errorf("XSLT: error parsing separator AVT in xsl:value-of: %w", err)
 			}
+			sep = &avt
 		}
 		return &XSLValueOf{Select: sel, Children: children, Separator: sep}, nil
 
@@ -1164,7 +1136,7 @@ func compileChoose(elt *goxml.Element, expandText bool, namespaces map[string]st
 			if err != nil {
 				return nil, err
 			}
-			choose.When = append(choose.When, XSLWhen{Test: test, Children: children, scope: ownScope(childElt)})
+			choose.When = append(choose.When, XSLWhen{location: elementLocation(childElt), Test: test, Children: children, scope: ownScope(childElt)})
 		case "otherwise":
 			children, err := compileChildren(childElt, expandText, namespaces)
 			if err != nil {
@@ -1184,14 +1156,13 @@ func compileVariable(elt *goxml.Element, expandTexts ...bool) (*XSLVariable, err
 	if len(expandTexts) > 0 {
 		et = expandTexts[0]
 	}
-	name := attrValue(elt, "name")
-	if name == "" {
-		return nil, fmt.Errorf("XSLT: xsl:variable missing name attribute (line %d)", elt.Line)
+	name, err := variableName(elt)
+	if err != nil {
+		return nil, err
 	}
 	sel := attrValue(elt, "select")
 	var children []Instruction
 	if sel == "" {
-		var err error
 		children, err = compileChildren(elt, et)
 		if err != nil {
 			return nil, err
@@ -1199,13 +1170,12 @@ func compileVariable(elt *goxml.Element, expandTexts ...bool) (*XSLVariable, err
 	}
 	var asType *SequenceType
 	if asStr := attrValue(elt, "as"); asStr != "" {
-		var err error
 		asType, err = parseSequenceType(asStr, patternNamespaces(elt))
 		if err != nil {
 			return nil, fmt.Errorf("XSLT: xsl:variable name='%s' as='%s': %w", name, asStr, err)
 		}
 	}
-	return &XSLVariable{Name: name, Select: sel, Children: children, As: asType}, nil
+	return &XSLVariable{location: elementLocation(elt), Name: name, Select: sel, Children: children, As: asType}, nil
 }
 
 func compileLiteralElement(elt *goxml.Element, expandText bool, namespaces ...map[string]string) (*LiteralElement, error) {
@@ -1309,7 +1279,9 @@ func compileTemplateBody(elt *goxml.Element, expandText bool, namespaces ...map[
 				if err != nil {
 					return nil, err
 				}
-				params = append(params, p)
+				if params, err = addParam(params, p, elt); err != nil {
+					return nil, err
+				}
 			} else {
 				pastParams = true
 				if childNS == xslNS {
@@ -1390,11 +1362,12 @@ func compileAttribute(elt *goxml.Element, expandText bool, namespaces map[string
 
 // compileParam compiles an xsl:param element.
 func compileParam(elt *goxml.Element, expandText bool, namespaces map[string]string) (TemplateParam, error) {
-	p := TemplateParam{Name: attrValue(elt, "name"), Select: attrValue(elt, "select"), scope: ownScope(elt)}
-	if p.Name == "" {
-		return p, fmt.Errorf("XSLT: xsl:param missing name attribute (line %d)", elt.Line)
-	}
+	p := TemplateParam{written: strings.TrimSpace(attrValue(elt, "name")), Select: attrValue(elt, "select"), scope: ownScope(elt)}
+	p.setLocation(elementLocation(elt))
 	var err error
+	if p.Name, err = variableName(elt); err != nil {
+		return p, err
+	}
 	if p.Tunnel, err = tunnelName(elt); err != nil {
 		return p, err
 	}
@@ -1417,6 +1390,16 @@ func compileParam(elt *goxml.Element, expandText bool, namespaces map[string]str
 	return p, nil
 }
 
+// addParam appends the parameter p of elt to params.
+func addParam(params []TemplateParam, p TemplateParam, elt *goxml.Element) ([]TemplateParam, error) {
+	for _, other := range params {
+		if other.Name == p.Name {
+			return nil, fmt.Errorf("XTSE0580: xsl:%s has two parameters with the name $%s (line %d)", elt.Name, p.written, p.line)
+		}
+	}
+	return append(params, p), nil
+}
+
 // compileWithParams compiles the xsl:with-param children of elt.
 func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[string]string) ([]XSLWithParam, error) {
 	var withParams []XSLWithParam
@@ -1425,11 +1408,12 @@ func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[strin
 		if !ok || childElt.Namespaces[childElt.Prefix] != xslNS || childElt.Name != "with-param" {
 			continue
 		}
-		wp := XSLWithParam{Name: attrValue(childElt, "name"), Select: attrValue(childElt, "select"), scope: ownScope(childElt)}
-		if wp.Name == "" {
-			return nil, fmt.Errorf("XSLT: xsl:with-param missing name attribute (line %d)", childElt.Line)
-		}
+		wp := XSLWithParam{Select: attrValue(childElt, "select"), scope: ownScope(childElt)}
+		wp.setLocation(elementLocation(childElt))
 		var err error
+		if wp.Name, err = variableName(childElt); err != nil {
+			return nil, err
+		}
 		if wp.Tunnel, err = tunnelName(childElt); err != nil {
 			return nil, err
 		}
@@ -1441,6 +1425,11 @@ func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[strin
 		if as := attrValue(childElt, "as"); as != "" {
 			if wp.As, err = parseSequenceType(as, patternNamespaces(childElt)); err != nil {
 				return nil, fmt.Errorf("XSLT: xsl:with-param name='%s' as='%s': %w", wp.Name, as, err)
+			}
+		}
+		for _, other := range withParams {
+			if other.Name == wp.Name {
+				return nil, fmt.Errorf("XTSE0670: xsl:%s has two parameters with the name $%s (line %d)", elt.Name, strings.TrimSpace(attrValue(childElt, "name")), childElt.Line)
 			}
 		}
 		withParams = append(withParams, wp)
@@ -1494,7 +1483,9 @@ func compileIterate(elt *goxml.Element, sel string, expandText bool, namespaces 
 				if err != nil {
 					return nil, err
 				}
-				params = append(params, p)
+				if params, err = addParam(params, p, elt); err != nil {
+					return nil, err
+				}
 			} else if childNS == xslNS && n.Name == "on-completion" {
 				pastParams = true
 				if sel := attrValue(n, "select"); sel != "" {
@@ -2335,16 +2326,6 @@ func expandQName(name string, namespaces map[string]string) string {
 	return name
 }
 
-// expandVariableName is like expandQName for the EQName of a variable or
-// parameter, which can also have the form Q{uri}local.
-func expandVariableName(name string, namespaces map[string]string) string {
-	name = strings.TrimSpace(name)
-	if strings.HasPrefix(name, "Q{") {
-		return strings.TrimPrefix(name[1:], "{}")
-	}
-	return expandQName(name, namespaces)
-}
-
 // clarkName returns {uri}local, or local for a name in no namespace.
 func clarkName(uri, local string) string {
 	if uri == "" {
@@ -2446,18 +2427,32 @@ func compileProcessingInstruction(elt *goxml.Element, expandText bool, namespace
 
 // compileMessage compiles an xsl:message instruction.
 func compileMessage(elt *goxml.Element, expandText bool, namespaces map[string]string) (*XSLMessage, error) {
-	terminateStr := strings.TrimSpace(attrValue(elt, "terminate"))
-	terminate := terminateStr == "yes" || terminateStr == "true" || terminateStr == "1"
+	terminate, err := parseAVT(attrValue(elt, "terminate"))
+	if err != nil {
+		return nil, fmt.Errorf("XSLT: error parsing terminate AVT in xsl:message: %w", err)
+	}
+	if hasAttr(elt, "terminate") && terminate.isStatic() {
+		if _, err := booleanAttr(elt, "xsl:message", "terminate", false); err != nil {
+			return nil, err
+		}
+	}
 	sel := attrValue(elt, "select")
 	var children []Instruction
 	if sel == "" {
-		var err error
 		children, err = compileChildren(elt, expandText, namespaces)
 		if err != nil {
 			return nil, err
 		}
 	}
-	return &XSLMessage{Terminate: terminate, Select: sel, Children: children}, nil
+	instr := &XSLMessage{Terminate: terminate, Select: sel, Children: children}
+	if hasAttr(elt, "error-code") {
+		avt, err := parseAVT(attrValue(elt, "error-code"))
+		if err != nil {
+			return nil, fmt.Errorf("XSLT: error parsing error-code AVT in xsl:message: %w", err)
+		}
+		instr.ErrorCode = &avt
+	}
+	return instr, nil
 }
 
 // compileNumber compiles an xsl:number instruction.
@@ -2578,9 +2573,9 @@ func compileTry(elt *goxml.Element, expandText bool, namespaces map[string]strin
 		}
 		childNS := childElt.Namespaces[childElt.Prefix]
 		if childNS == xslNS && childElt.Name == "catch" {
-			errors := attrValue(childElt, "errors")
-			if errors == "" {
-				errors = "*"
+			errors, err := compileErrorTests(childElt)
+			if err != nil {
+				return nil, err
 			}
 			catchChildren, err := compileChildren(childElt, expandText, namespaces)
 			if err != nil {

@@ -48,7 +48,7 @@ func (ctx *TransformContext) executeAll(instructions []Instruction) error {
 	start := len(ctx.replacedVars)
 	var err error
 	for _, instr := range instructions {
-		if err = instr.Execute(ctx); err != nil {
+		if err = ctx.run(instr); err != nil {
 			break
 		}
 	}

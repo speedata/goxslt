@@ -103,6 +103,7 @@ attr/avt/avt-0101
 attr/avt/avt-0201
 attr/avt/avt-0202
 attr/avt/avt-0301
+attr/avt/avt-0302
 attr/avt/avt-0303
 attr/avt/avt-0401
 attr/avt/avt-0501
@@ -184,6 +185,7 @@ attr/expand-text/cvt-045
 attr/expand-text/cvt-046
 attr/expand-text/cvt-047
 attr/expand-text/cvt-048
+attr/expand-text/cvt-049
 attr/match/match-003
 attr/match/match-004
 attr/match/match-005
@@ -762,6 +764,7 @@ attr/version/version-006
 attr/version/version-007
 attr/version/version-008
 attr/version/version-009
+attr/version/version-010
 attr/version/version-011
 attr/version/version-015
 attr/version/version-016
@@ -807,6 +810,7 @@ decl/accumulator/accumulator-037
 decl/accumulator/accumulator-038
 decl/accumulator/accumulator-080
 decl/accumulator/accumulator-080s
+decl/accumulator/accumulator-091
 decl/attribute-set/attribute-set-0101
 decl/attribute-set/attribute-set-0102
 decl/attribute-set/attribute-set-0104
@@ -1314,6 +1318,7 @@ decl/variable/variable-0106
 decl/variable/variable-0108
 decl/variable/variable-0109
 decl/variable/variable-0110
+decl/variable/variable-0111
 decl/variable/variable-0112
 decl/variable/variable-0113
 decl/variable/variable-0114
@@ -1321,6 +1326,7 @@ decl/variable/variable-0115
 decl/variable/variable-0116
 decl/variable/variable-0117
 decl/variable/variable-0118
+decl/variable/variable-0119
 decl/variable/variable-0120
 decl/variable/variable-0121
 decl/variable/variable-0122
@@ -1351,6 +1357,7 @@ decl/variable/variable-1008
 decl/variable/variable-1009
 decl/variable/variable-1010
 decl/variable/variable-1011
+decl/variable/variable-1012
 decl/variable/variable-1101
 decl/variable/variable-1102
 decl/variable/variable-1103
@@ -1404,6 +1411,7 @@ decl/variable/variable-4501
 decl/variable/variable-4601
 decl/variable/variable-4602
 decl/variable/variable-4701
+decl/variable/variable-4702
 decl/variable/variable-4801
 decl/variable/variable-4802
 expr/axes/axes-001
@@ -3227,6 +3235,8 @@ insn/call-template/call-template-0402
 insn/call-template/call-template-0501
 insn/call-template/call-template-0601
 insn/call-template/call-template-0701
+insn/call-template/call-template-0702
+insn/call-template/call-template-0703
 insn/call-template/call-template-0801
 insn/call-template/call-template-0802
 insn/call-template/call-template-0901
@@ -3465,6 +3475,7 @@ insn/evaluate/evaluate-050
 insn/evaluate/evaluate-051
 insn/evaluate/evaluate-052
 insn/for-each-group/for-each-group-001
+insn/for-each-group/for-each-group-002
 insn/for-each-group/for-each-group-003
 insn/for-each-group/for-each-group-005
 insn/for-each-group/for-each-group-007
@@ -3538,6 +3549,8 @@ insn/for-each-group/for-each-group-090
 insn/for-each-group/for-each-group-091
 insn/iterate/iterate-001
 insn/iterate/iterate-004
+insn/iterate/iterate-012
+insn/iterate/iterate-013
 insn/iterate/iterate-014
 insn/iterate/iterate-015
 insn/iterate/iterate-016
@@ -3550,6 +3563,7 @@ insn/iterate/iterate-023
 insn/iterate/iterate-024
 insn/iterate/iterate-027
 insn/iterate/iterate-030
+insn/iterate/iterate-032
 insn/iterate/iterate-033
 insn/iterate/iterate-034
 insn/iterate/iterate-035
@@ -3670,6 +3684,7 @@ insn/message/message-0312
 insn/message/message-0313
 insn/message/message-0314
 insn/message/message-0315
+insn/message/message-0316
 insn/message/message-0317
 insn/message/message-0401
 insn/message/message-0402
@@ -3681,6 +3696,7 @@ insn/message/message-0407
 insn/message/message-0408
 insn/message/message-0409
 insn/message/message-0410
+insn/message/message-0501
 insn/next-match/next-match-001
 insn/next-match/next-match-002
 insn/next-match/next-match-003
@@ -4173,25 +4189,36 @@ insn/sort/sort-075
 insn/sort/sort-076
 insn/sort/sort-077
 insn/try/try-001
+insn/try/try-002
 insn/try/try-003
 insn/try/try-006
 insn/try/try-007
 insn/try/try-008
 insn/try/try-009
 insn/try/try-010
+insn/try/try-011
 insn/try/try-012
 insn/try/try-014
 insn/try/try-016
+insn/try/try-018
+insn/try/try-019
 insn/try/try-020
+insn/try/try-021
+insn/try/try-022
 insn/try/try-023
+insn/try/try-024
 insn/try/try-027
 insn/try/try-028
 insn/try/try-029
 insn/try/try-030
 insn/try/try-031
+insn/try/try-032
+insn/try/try-033
 insn/try/try-035
+insn/try/try-036
 insn/try/try-037
 insn/try/try-038
+insn/try/try-039
 insn/try/try-040
 insn/try/try-041
 insn/try/try-042
@@ -4378,6 +4405,7 @@ misc/error/error-0020b
 misc/error/error-0020f
 misc/error/error-0020i
 misc/error/error-0020j
+misc/error/error-0030a
 misc/error/error-0040a
 misc/error/error-0044ab
 misc/error/error-0045a
@@ -4438,6 +4466,8 @@ misc/error/error-0505a
 misc/error/error-0510a
 misc/error/error-0570c
 misc/error/error-0570d
+misc/error/error-0580a
+misc/error/error-0580b
 misc/error/error-0590a
 misc/error/error-0600a
 misc/error/error-0610b
@@ -4457,7 +4487,10 @@ misc/error/error-0640p
 misc/error/error-0650a
 misc/error/error-0650b
 misc/error/error-0650c
+misc/error/error-0670a
 misc/error/error-0670b
+misc/error/error-0670c
+misc/error/error-0670d
 misc/error/error-0680a
 misc/error/error-0690a
 misc/error/error-0700a
@@ -4632,6 +4665,9 @@ misc/error/error-XPST0003p
 misc/error/error-XPST0003q
 misc/error/error-XPST0003r
 misc/error/error-XPST00081b
+misc/error/error-XPST0008a
+misc/error/error-XPST0008b
+misc/error/error-XPST0008c
 misc/error/error-XPST0017a
 misc/error/error-XPST0017b
 misc/error/error-XPST0081a

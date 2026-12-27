@@ -767,7 +767,7 @@ func (tc *TransformContext) bestRule(eligible func(*Rule) bool) *Rule {
 func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl) error {
 	if decl.Static {
 		if decl.IsParam {
-			if err := tc.Stylesheet.checkStaticParam(decl.Param.Name, tc.params); err != nil {
+			if err := tc.Stylesheet.checkStaticParam(decl.Param, tc.params); err != nil {
 				return err
 			}
 		}
@@ -777,13 +777,13 @@ func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl) error {
 	if !decl.IsParam {
 		value, err := decl.Var.value(tc)
 		if err != nil {
-			return err
+			return locate(err, decl.Var.location)
 		}
 		tc.XPath.SetVariable(decl.Var.Name, value)
 		return nil
 	}
 	var values map[string]goxpath.Sequence
-	if val, ok := tc.params[decl.Param.Name]; ok {
+	if val, ok := suppliedParam(tc.params, decl.Param.Name, decl.Param.written); ok {
 		values = map[string]goxpath.Sequence{decl.Param.Name: decl.Param.As.externalValue(val)}
 	} else if decl.Param.Required {
 		return missingParamError("XTDE0050", decl.Param.Name)
@@ -805,7 +805,7 @@ func (tc *TransformContext) ExecuteTemplate(tmpl *TemplateBody) error {
 	}
 	seq, err := coerceSequence(tmpl.As, list.items, "XTTE0505")
 	if err != nil {
-		return fmt.Errorf("xsl:template %s: %w", tmpl.label, err)
+		return locate(fmt.Errorf("xsl:template %s: %w", tmpl.label, err), tmpl.location)
 	}
 	return tc.appendSequence(seq)
 }
@@ -910,15 +910,19 @@ func (instr *XSLValueOf) Execute(ctx *TransformContext) error {
 		}
 		sep := " "
 		if instr.Separator != nil {
-			sep = *instr.Separator
+			if sep, err = ctx.evalAVT(*instr.Separator); err != nil {
+				return fmt.Errorf("xsl:value-of separator: %w", err)
+			}
 		}
 		text = joinSimpleContent(result, sep)
 	} else if len(instr.Children) > 0 {
 		sep := ""
-		if instr.Separator != nil {
-			sep = *instr.Separator
-		}
 		var err error
+		if instr.Separator != nil {
+			if sep, err = ctx.evalAVT(*instr.Separator); err != nil {
+				return fmt.Errorf("xsl:value-of separator: %w", err)
+			}
+		}
 		if text, err = ctx.evalSimpleContent(instr.Children, sep); err != nil {
 			return err
 		}
@@ -1053,7 +1057,7 @@ func (instr *XSLForEach) Execute(ctx *TransformContext) error {
 			// because XPath evaluation may change ctx.size as a side effect.
 			ctx.XPath.Ctx.Pos = i + 1
 			ctx.XPath.Ctx.SetSize(seqLen)
-			if err := child.Execute(ctx); err != nil {
+			if err := ctx.run(child); err != nil {
 				ctx.leaveScope(start)
 				return err
 			}
@@ -1227,7 +1231,7 @@ func (instr *XSLChoose) Execute(ctx *TransformContext) error {
 			return err
 		})
 		if err != nil {
-			return fmt.Errorf("xsl:when test='%s': %w", when.Test, err)
+			return locate(fmt.Errorf("xsl:when test='%s': %w", when.Test, err), when.location)
 		}
 		boolVal, err := goxpath.BooleanValue(result)
 		if err != nil {
@@ -1251,10 +1255,15 @@ func (ctx *TransformContext) variableContent(children []Instruction, tree bool) 
 	if !tree {
 		return ctx.evalSequence(children)
 	}
+	return ctx.treeContent(func() error { return ctx.executeAll(children) })
+}
+
+// treeContent returns a document node with the content that body writes.
+func (ctx *TransformContext) treeContent(body func() error) (goxpath.Sequence, error) {
 	doc := &goxml.XMLDocument{BaseURI: ctx.baseURI()}
 	ctx.pushOutput(doc)
 	defer ctx.popOutput()
-	if err := ctx.executeAll(children); err != nil {
+	if err := body(); err != nil {
 		return nil, err
 	}
 	finishTree(doc)
@@ -1428,25 +1437,40 @@ func (instr *XSLProcessingInstruction) Execute(ctx *TransformContext) error {
 
 func (instr *XSLMessage) Execute(ctx *TransformContext) error {
 	var text string
-	err := ctx.attempt(func() error {
+	code := goxpath.XSQName{Namespace: goxpath.ErrorNamespace, Prefix: "err", Localname: "XTMM9000"}
+	var content goxpath.Sequence
+	terminate, err := instr.terminates(ctx)
+	if err != nil {
+		return err
+	}
+	err = ctx.attempt(func() (err error) {
+		if terminate && instr.ErrorCode != nil {
+			if code, err = instr.errorCode(ctx, code); err != nil {
+				return err
+			}
+		}
 		if instr.Select != "" {
 			result, err := ctx.evalXPath(instr.Select)
 			if err != nil {
 				return fmt.Errorf("xsl:message select='%s': %w", instr.Select, err)
 			}
 			text = joinSimpleContent(result, " ")
+			if terminate {
+				// A document node with this content, if there can be one.
+				content, _ = ctx.treeContent(func() error { return ctx.appendSequence(result) })
+			}
 		} else if len(instr.Children) > 0 {
 			// The message is a document node with this content.
 			doc, err := ctx.variableContent(instr.Children, true)
 			if err != nil {
 				return err
 			}
-			text = doc.Stringvalue()
+			text, content = doc.Stringvalue(), doc
 		}
 		return nil
 	})
 	if err != nil {
-		if !instr.Terminate {
+		if !terminate {
 			// Per XSLT 3.0 spec, dynamic errors in non-terminating
 			// xsl:message must not cause the transformation to fail.
 			return nil
@@ -1455,15 +1479,60 @@ func (instr *XSLMessage) Execute(ctx *TransformContext) error {
 	}
 
 	if ctx.MessageHandler != nil {
-		ctx.MessageHandler(text, instr.Terminate)
+		ctx.MessageHandler(text, terminate)
 	} else {
 		fmt.Fprintf(ctx.MessageWriter(), "XSLT message: %s\n", text)
 	}
 
-	if instr.Terminate {
-		return fmt.Errorf("XTMM9000: xsl:message terminate='yes': %s", text)
+	if terminate {
+		return &goxpath.XPathError{
+			Code:        code.Localname,
+			Name:        &code,
+			Description: "xsl:message terminate='yes': " + text,
+			Value:       content,
+		}
 	}
 	return nil
+}
+
+// terminates returns the value of the terminate attribute.
+func (instr *XSLMessage) terminates(ctx *TransformContext) (bool, error) {
+	value, err := ctx.evalAVT(instr.Terminate)
+	if err != nil {
+		return false, fmt.Errorf("xsl:message terminate: %w", err)
+	}
+	switch strings.TrimSpace(value) {
+	case "yes", "true", "1":
+		return true, nil
+	case "", "no", "false", "0":
+		return false, nil
+	}
+	return false, fmt.Errorf("XTDE0030: xsl:message terminate='%s' is not a valid xs:boolean value", value)
+}
+
+// errorCode returns the value of the error-code attribute. If it is not the name
+// of an error, this is no error, and the code is the default one.
+func (instr *XSLMessage) errorCode(ctx *TransformContext, def goxpath.XSQName) (goxpath.XSQName, error) {
+	str, err := ctx.evalAVT(*instr.ErrorCode)
+	if err != nil {
+		return def, fmt.Errorf("xsl:message error-code: %w", err)
+	}
+	str = strings.TrimSpace(str)
+	name, ok := canonicalVariableName(str, ctx.XPath.Ctx.Namespaces)
+	if !ok {
+		return def, nil
+	}
+	code := goxpath.XSQName{Localname: name}
+	if rest, found := strings.CutPrefix(name, "Q{"); found {
+		code.Namespace, code.Localname, _ = strings.Cut(rest, "}")
+		if prefix, _, found := strings.Cut(str, ":"); found && !strings.HasPrefix(str, "Q{") {
+			code.Prefix = prefix
+		}
+	}
+	if !isValidName(code.Localname) {
+		return def, nil
+	}
+	return code, nil
 }
 
 // --------------------------------------------------------------------------
@@ -1851,37 +1920,17 @@ func (instr *XSLTry) Execute(ctx *TransformContext) error {
 	}
 
 	// Find matching catch clause.
-	for _, catch := range instr.Catches {
-		if catch.Errors == "*" || catchMatchesError(catch.Errors, tryErr) {
-			return ctx.withStaticContext("", catch.scope, func() error { return catch.execute(ctx) })
+	tryErr = locate(tryErr, instr.location) // for an error in select
+	info := newErrorInfo(tryErr)
+	for i := range instr.Catches {
+		catch := &instr.Catches[i]
+		if catch.catches(info.code) {
+			return ctx.withStaticContext("", catch.scope, func() error { return catch.execute(ctx, &info) })
 		}
 	}
 
 	// No matching catch — propagate the error.
 	return tryErr
-}
-
-func catchMatchesError(errors string, err error) bool {
-	errMsg := err.Error()
-	for code := range strings.FieldsSeq(errors) {
-		// Compare the local name only: err:XTDE0560, *:XTDE0560, Q{...}XTDE0560.
-		code = code[strings.LastIndexAny(code, ":}")+1:]
-		if code == "*" || strings.Contains(errMsg, code) {
-			return true
-		}
-	}
-	return false
-}
-
-func (catch *XSLCatch) execute(ctx *TransformContext) error {
-	if catch.Select != "" {
-		result, err := ctx.evalXPath(catch.Select)
-		if err != nil {
-			return fmt.Errorf("xsl:catch select='%s': %w", catch.Select, err)
-		}
-		return ctx.appendSequence(result)
-	}
-	return ctx.executeAll(catch.Children)
 }
 
 // Execute implements a generic sequence constructor.
@@ -2361,7 +2410,7 @@ func (ctx *TransformContext) bindParams(params []TemplateParam, values map[strin
 			val, err = coerceSequence(p.As, val, "XTTE0590")
 		}
 		if err != nil {
-			return fmt.Errorf("xsl:param name='%s': %w", p.Name, err)
+			return locate(fmt.Errorf("xsl:param name='%s': %w", p.Name, err), p.location)
 		}
 		ctx.XPath.SetVariable(p.Name, val)
 	}
@@ -2713,6 +2762,14 @@ func (b *ShallowCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) 
 // Documents are cached so that repeated calls return the same instance.
 // xsl:strip-space applies to the loaded documents, but not to the stylesheet.
 func (tc *TransformContext) loadDocument(uri, baseURI string) (*goxml.XMLDocument, error) {
+	doc, err := tc.readDocument(uri, baseURI)
+	if err != nil {
+		return nil, fmt.Errorf("FODC0002: %w", err)
+	}
+	return doc, nil
+}
+
+func (tc *TransformContext) readDocument(uri, baseURI string) (*goxml.XMLDocument, error) {
 	if uri == "" {
 		// document('') returns the stylesheet document itself.
 		if tc.Stylesheet.StylesheetDoc == nil {
