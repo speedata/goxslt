@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/text/encoding/ianaindex"
-
 	"github.com/speedata/goxml"
 	"github.com/speedata/goxpath"
 )
@@ -456,7 +454,6 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	tc.registerKeyFunction(ss)
 	tc.registerDocumentFunction()
 	tc.registerIDFunction()
-	tc.registerUnparsedTextFunction()
 
 	// Set up key lookup for match pattern key() support.
 	if len(ss.Keys) > 0 {
@@ -1640,10 +1637,13 @@ func (instr *XSLMapEntry) Execute(ctx *TransformContext) error {
 	if err != nil {
 		return fmt.Errorf("xsl:map-entry key='%s': %w", instr.Key, err)
 	}
-	var key goxpath.Item
-	if len(keyResult) > 0 {
-		key = keyResult[0]
+	if keyResult, err = anyAtomicType.Convert(keyResult); err != nil {
+		return fmt.Errorf("xsl:map-entry key='%s': %w", instr.Key, err)
 	}
+	if len(keyResult) != 1 {
+		return fmt.Errorf("XPTY0004: xsl:map-entry key='%s': one atomic value expected, got %d", instr.Key, len(keyResult))
+	}
+	key := keyResult[0]
 	var value goxpath.Sequence
 	if instr.Select != "" {
 		value, err = ctx.evalXPath(instr.Select)
@@ -2773,74 +2773,6 @@ func walkNodes(node goxml.XMLNode, fn func(goxml.XMLNode)) {
 	for _, child := range node.Children() {
 		walkNodes(child, fn)
 	}
-}
-
-// registerUnparsedTextFunction registers the XSLT-only unparsed-text() and
-// unparsed-text-available() functions. These resolve relative URIs against
-// the static base URI.
-func (tc *TransformContext) registerUnparsedTextFunction() {
-
-	tc.XPath.Ctx.RegisterFunction(&goxpath.Function{
-		Name:      "unparsed-text",
-		Namespace: nsFN,
-		MinArg:    1,
-		MaxArg:    2,
-		F: func(xpCtx *goxpath.Context, args []goxpath.Sequence) (goxpath.Sequence, error) {
-			href, err := goxpath.StringValue(args[0])
-			if err != nil {
-				return nil, fmt.Errorf("unparsed-text: %w", err)
-			}
-			if href == "" {
-				return goxpath.Sequence{""}, nil
-			}
-			resolvedPath, err := resolvePath(storeBaseURI(xpCtx), href)
-			if err != nil {
-				return nil, fmt.Errorf("unparsed-text: %w", err)
-			}
-			data, err := os.ReadFile(resolvedPath)
-			if err != nil {
-				return nil, fmt.Errorf("unparsed-text: %w", err)
-			}
-			// Decode from the specified encoding (default: UTF-8).
-			if len(args) >= 2 {
-				encName, _ := goxpath.StringValue(args[1])
-				if encName != "" && !strings.EqualFold(encName, "utf-8") && !strings.EqualFold(encName, "utf8") {
-					enc, encErr := ianaindex.IANA.Encoding(encName)
-					if encErr != nil || enc == nil {
-						return nil, fmt.Errorf("unparsed-text: unsupported encoding %q", encName)
-					}
-					decoded, decErr := enc.NewDecoder().Bytes(data)
-					if decErr != nil {
-						return nil, fmt.Errorf("unparsed-text: decoding %q: %w", encName, decErr)
-					}
-					data = decoded
-				}
-			}
-			return goxpath.Sequence{string(data)}, nil
-		},
-	})
-
-	tc.XPath.Ctx.RegisterFunction(&goxpath.Function{
-		Name:      "unparsed-text-available",
-		Namespace: nsFN,
-		MinArg:    1,
-		MaxArg:    2,
-		F: func(xpCtx *goxpath.Context, args []goxpath.Sequence) (goxpath.Sequence, error) {
-			href, err := goxpath.StringValue(args[0])
-			if err != nil {
-				return goxpath.Sequence{false}, nil
-			}
-			if href == "" {
-				return goxpath.Sequence{false}, nil
-			}
-			resolvedPath, err := resolvePath(storeBaseURI(xpCtx), href)
-			if err != nil {
-				return goxpath.Sequence{false}, nil
-			}
-			_, err = os.Stat(resolvedPath)
-			return goxpath.Sequence{err == nil}, nil
-		},
-	})
 }
 
 // --------------------------------------------------------------------------

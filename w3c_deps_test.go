@@ -61,6 +61,8 @@ var w3cImplementationChoices = map[string]map[string]bool{
 	"on-multiple-match": {"recover": true, "error": false},
 	// Streamability analysis is not implemented.
 	"sweep_and_posture": {"supports-sweep-and-posture-assessments": false},
+	// Tests with satisfied="false" expect FODT0001 for such years.
+	"year_component_values": {"support negative year": true, "support year above 9999": true, "support year zero": true},
 }
 
 // w3cSpecApplies reports whether a <spec> dependency includes XSLT 3.0.
@@ -162,6 +164,8 @@ func TestW3CNotApplicable(t *testing.T) {
 		{dep("unicode-version", "999.0", ""), "unicode-version=999.0"},
 		{dep("on-multiple-match", "error", ""), "on-multiple-match=error"},
 		{dep("year_component_values", "support negative year", ""), ""},
+		{dep("year_component_values", "support negative year", "false"), "year_component_values=support negative year (satisfied=false)"},
+		{dep("no-such-type", "x", "false"), ""},
 		{nil, ""},
 	}
 	for _, tt := range tests {

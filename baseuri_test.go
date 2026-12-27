@@ -49,12 +49,12 @@ func TestDocumentsRelativeToModule(t *testing.T) {
 			<xsl:template match="/"><xsl:call-template name="mod"/>|<xsl:value-of select="doc('d.xml')"/>
 				<xsl:value-of xml:base="sub/" select="'|', doc('d.xml')"/></xsl:template></xsl:stylesheet>`,
 		"sub/mod.xsl": xslHead + `<xsl:variable name="v" select="doc('d.xml')"/>
-			<xsl:template name="mod"><xsl:value-of select="$v, document('d.xml'), unparsed-text('t.txt')"/></xsl:template></xsl:stylesheet>`,
+			<xsl:template name="mod"><xsl:value-of select="$v, document('d.xml'), unparsed-text('t.txt'), unparsed-text-lines('t.txt'), unparsed-text-available('t.txt')"/></xsl:template></xsl:stylesheet>`,
 		"d.xml":     `<d>main</d>`,
 		"sub/d.xml": `<d>sub</d>`,
 		"sub/t.txt": `text`,
 	}, `<x/>`)
-	if want := "sub sub text|main| sub"; got != want {
+	if want := "sub sub text text true|main| sub"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
