@@ -102,7 +102,8 @@ type compileContext struct {
 	modules      []*goxml.Element           // root elements of the modules, for checkCallParams
 	importsFrom  int                        // lowest precedence that a module imported by the current one can have
 
-	decimalFormats map[string]*decimalFormatDecl // xsl:decimal-format declarations by key, see decimalFormatKey
+	decimalFormats   map[string]*decimalFormatDecl  // xsl:decimal-format declarations by key, see decimalFormatKey
+	namespaceAliases map[string]*namespaceAliasDecl // xsl:namespace-alias declarations by literal namespace URI
 }
 
 // CompileOptions configures the compilation of a stylesheet.
@@ -184,6 +185,9 @@ func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*
 		return nil, err
 	}
 	if err := cc.finishDecimalFormats(); err != nil {
+		return nil, err
+	}
+	if err := cc.finishNamespaceAliases(); err != nil {
 		return nil, err
 	}
 	finalizeStylesheet(ss)
@@ -308,35 +312,6 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 	// functions and XPath expressions can resolve prefixes.
 	maps.Copy(cc.ss.Namespaces, root.Namespaces)
 
-	// Build result namespaces: all stylesheet namespaces except XSL namespace
-	// and those listed in exclude-result-prefixes.
-	excluded := make(map[string]bool)
-	if erp := attrValue(root, "exclude-result-prefixes"); erp != "" {
-		if erp == "#all" {
-			for prefix := range root.Namespaces {
-				excluded[prefix] = true
-			}
-		} else {
-			for p := range strings.FieldsSeq(erp) {
-				if p == "#default" {
-					excluded[""] = true
-				} else {
-					excluded[p] = true
-				}
-			}
-		}
-	}
-	cc.ss.ResultNamespaces = make(map[string]string)
-	for prefix, uri := range root.Namespaces {
-		if uri == xslNS {
-			continue
-		}
-		if excluded[prefix] {
-			continue
-		}
-		cc.ss.ResultNamespaces[prefix] = uri
-	}
-
 	children := root.Children()
 
 	// Phase 1: process xsl:import elements. They have a lower precedence than
@@ -385,6 +360,10 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			}
 		case "decimal-format":
 			if err := cc.compileDecimalFormat(elt); err != nil {
+				return err
+			}
+		case "namespace-alias":
+			if err := cc.compileNamespaceAlias(elt); err != nil {
 				return err
 			}
 		case "function":
@@ -579,7 +558,7 @@ type Stylesheet struct {
 	Functions        map[string]*FunctionDef     // key = "namespace localname#arity"
 	Keys             []KeyDefinition             // xsl:key declarations
 	Namespaces       map[string]string           // prefix → URI from root element
-	ResultNamespaces map[string]string           // prefix → URI to propagate to output elements
+	namespaceAliases map[string]namespaceAlias   // by literal namespace URI (namespacealias.go)
 	GlobalParams     []TemplateParam             // top-level xsl:param declarations
 	GlobalVars       []XSLVariable               // top-level xsl:variable declarations
 	GlobalDecls      []GlobalDecl                // params and variables in declaration order
@@ -1154,7 +1133,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 				if err != nil {
 					return nil, err
 				}
-				fallbackChildren = append(fallbackChildren, inOwnScope(childElt, children)...)
+				fallbackChildren = append(fallbackChildren, &XSLSequenceConstructor{Children: inOwnScope(childElt, children)})
 			}
 		}
 		if len(fallbackChildren) > 0 {
@@ -1285,6 +1264,7 @@ func compileLiteralElement(elt *goxml.Element, expandText bool, namespaces ...ma
 		Attributes:       attrs,
 		UseAttributeSets: useAttributeSets,
 		Children:         children,
+		namespaces:       newLiteralNamespaces(elt),
 	}, nil
 }
 
@@ -2375,20 +2355,21 @@ func clarkName(uri, local string) string {
 
 // compileElement compiles an xsl:element instruction.
 func compileElement(elt *goxml.Element, expandText bool, namespaces map[string]string) (*XSLElement, error) {
-	nameStr := attrValue(elt, "name")
-	if nameStr == "" {
-		return nil, fmt.Errorf("XSLT: xsl:element missing name attribute (line %d)", elt.Line)
+	if !hasAttr(elt, "name") {
+		return nil, fmt.Errorf("XTSE0010: xsl:element missing name attribute (line %d)", elt.Line)
 	}
-	nameAVT, err := parseAVT(nameStr)
+	nameAVT, err := parseAVT(attrValue(elt, "name"))
 	if err != nil {
 		return nil, fmt.Errorf("XSLT: error parsing name AVT in xsl:element: %w", err)
 	}
-	var nsAVT AVT
-	if nsStr := attrValue(elt, "namespace"); nsStr != "" {
-		nsAVT, err = parseAVT(nsStr)
+	// namespace="" is not the same as no namespace attribute.
+	var nsAVT *AVT
+	if hasAttr(elt, "namespace") {
+		avt, err := parseAVT(attrValue(elt, "namespace"))
 		if err != nil {
 			return nil, fmt.Errorf("XSLT: error parsing namespace AVT in xsl:element: %w", err)
 		}
+		nsAVT = &avt
 	}
 	// inherit-namespaces is validated but not yet honoured.
 	if _, err := booleanAttr(elt, "xsl:element", "inherit-namespaces", true); err != nil {
@@ -2403,6 +2384,7 @@ func compileElement(elt *goxml.Element, expandText bool, namespaces map[string]s
 		Namespace:        nsAVT,
 		UseAttributeSets: parseAttributeSetNames(attrValue(elt, "use-attribute-sets"), elt.Namespaces),
 		Children:         children,
+		inScope:          elt.Namespaces,
 	}, nil
 }
 

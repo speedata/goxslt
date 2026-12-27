@@ -194,12 +194,7 @@ func runSelectOrChildren(ctx *TransformContext, sel string, children []Instructi
 	if sel != "" {
 		return (&XSLSequence{Select: sel}).Execute(ctx)
 	}
-	for _, child := range children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ctx.executeAll(children)
 }
 
 // Execute runs xsl:on-empty outside a conditional sequence constructor. This
@@ -219,12 +214,7 @@ func (instr *XSLOnNonEmpty) Execute(ctx *TransformContext) error {
 // that are deemed empty.
 func (instr *XSLWherePopulated) Execute(ctx *TransformContext) error {
 	list, err := ctx.collectItems(func(*itemList) error {
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				return err
-			}
-		}
-		return nil
+		return ctx.executeAll(instr.Children)
 	})
 	if err != nil {
 		return err
@@ -241,20 +231,19 @@ func (instr *XSLWherePopulated) Execute(ctx *TransformContext) error {
 }
 
 // transferItem appends an item of a temporary sequence to the current output.
-// Text nodes keep adjacent atomic values apart; namespace nodes become
-// namespace bindings of an output element.
+// In the content of a node, text nodes keep adjacent atomic values apart, and
+// namespace nodes become namespace bindings of an output element.
 func (ctx *TransformContext) transferItem(item goxpath.Item) error {
+	if !ctx.isNodeContent(ctx.output()) {
+		return ctx.appendItem(item)
+	}
 	switch t := item.(type) {
 	case goxml.CharData:
 		ctx.appendText(t.Contents)
 		return nil
 	case goxml.NamespaceNode:
 		if elt, ok := ctx.output().(*goxml.Element); ok {
-			if elt.Namespaces == nil {
-				elt.Namespaces = make(map[string]string)
-			}
-			elt.Namespaces[t.Prefix] = t.URI
-			return nil
+			return ctx.declareNamespace(elt, t.Prefix, t.URI)
 		}
 	}
 	return ctx.appendItem(item)

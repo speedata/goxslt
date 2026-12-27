@@ -121,6 +121,9 @@ func (ctx *TransformContext) appendNode(n goxml.XMLNode) {
 	if n.GetID() != 0 {
 		n = copyNode(n)
 	}
+	if elt, ok := n.(*goxml.Element); ok && elt.Prefix == "" {
+		inheritDefaultNamespace(out, elt)
+	}
 	out.Append(n)
 }
 
@@ -147,13 +150,4 @@ func (instr *XSLDocument) Execute(ctx *TransformContext) error {
 	return ctx.constructDocument(func() error {
 		return ctx.executeAll(instr.Children)
 	})
-}
-
-func (ctx *TransformContext) executeAll(instructions []Instruction) error {
-	for _, instr := range instructions {
-		if err := instr.Execute(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -18,6 +18,7 @@ type LiteralElement struct {
 	// UseAttributeSets holds the expanded names from xsl:use-attribute-sets.
 	UseAttributeSets []string
 	Children         []Instruction
+	namespaces       literalNamespaces
 }
 
 // AVTPart represents one piece of an Attribute Value Template.
@@ -195,9 +196,10 @@ type XSLPerformSort struct {
 // Corresponds to <xsl:element name="..." namespace="...">.
 type XSLElement struct {
 	Name             AVT
-	Namespace        AVT
+	Namespace        *AVT // nil without a namespace attribute
 	UseAttributeSets []string
 	Children         []Instruction
+	inScope          map[string]string // the namespaces in scope, must not be modified
 }
 
 // XSLComment creates a comment node in the result tree.

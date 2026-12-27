@@ -21,6 +21,25 @@ import (
 
 const nsFN = "http://www.w3.org/2005/xpath-functions"
 
+// systemProperties are the properties for system-property, all in the XSLT
+// namespace.
+var systemProperties = []struct{ name, value string }{
+	{"version", "3.0"},
+	{"vendor", "speedata"},
+	{"vendor-url", "https://github.com/speedata/goxslt"},
+	{"product-name", "goxslt"},
+	{"product-version", "1.0"},
+	{"is-schema-aware", "no"},
+	{"supports-serialization", "yes"},
+	{"supports-backwards-compatibility", "no"},
+	{"supports-namespace-axis", "no"},
+	{"supports-streaming", "no"},
+	{"supports-dynamic-evaluation", "yes"},
+	{"supports-higher-order-functions", "yes"},
+	{"xpath-version", "3.1"},
+	{"xsd-version", "1.1"},
+}
+
 func init() {
 	goxpath.RegisterFunction(&goxpath.Function{
 		Name:      "regex-group",
@@ -92,39 +111,29 @@ func init() {
 			if err != nil {
 				return nil, err
 			}
-			if prefix, local, ok := strings.Cut(name, ":"); ok && ctx.Namespaces[prefix] == xslNS {
-				name = "xsl:" + local
+			local := ""
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(name), "Q{"+xslNS+"}"); ok {
+				local = rest
+			} else if prefix, rest, ok := strings.Cut(strings.TrimSpace(name), ":"); ok && (ctx.Namespaces[prefix] == xslNS || prefix == "xsl") {
+				local = rest
 			}
-			switch name {
-			case "xsl:version":
-				return goxpath.Sequence{"3.0"}, nil
-			case "xsl:vendor":
-				return goxpath.Sequence{"speedata"}, nil
-			case "xsl:vendor-url":
-				return goxpath.Sequence{"https://github.com/speedata/goxslt"}, nil
-			case "xsl:product-name":
-				return goxpath.Sequence{"goxslt"}, nil
-			case "xsl:product-version":
-				return goxpath.Sequence{"1.0"}, nil
-			case "xsl:is-schema-aware":
-				return goxpath.Sequence{"no"}, nil
-			case "xsl:supports-serialization":
-				return goxpath.Sequence{"yes"}, nil
-			case "xsl:supports-backwards-compatibility":
-				return goxpath.Sequence{"no"}, nil
-			case "xsl:supports-namespace-axis":
-				return goxpath.Sequence{"no"}, nil
-			case "xsl:supports-streaming":
-				return goxpath.Sequence{"no"}, nil
-			case "xsl:supports-dynamic-evaluation":
-				return goxpath.Sequence{"yes"}, nil
-			case "xsl:xpath-version":
-				return goxpath.Sequence{"3.1"}, nil
-			case "xsl:xsd-version":
-				return goxpath.Sequence{"1.1"}, nil
-			default:
-				return goxpath.Sequence{""}, nil
+			for _, p := range systemProperties {
+				if p.name == local {
+					return goxpath.Sequence{p.value}, nil
+				}
 			}
+			return goxpath.Sequence{""}, nil
+		},
+	})
+	goxpath.RegisterFunction(&goxpath.Function{
+		Name:      "available-system-properties",
+		Namespace: nsFN,
+		F: func(*goxpath.Context, []goxpath.Sequence) (goxpath.Sequence, error) {
+			names := make(goxpath.Sequence, len(systemProperties))
+			for i, p := range systemProperties {
+				names[i] = goxpath.XSQName{Namespace: xslNS, Prefix: "xsl", Localname: p.name}
+			}
+			return names, nil
 		},
 	})
 	goxpath.RegisterFunction(&goxpath.Function{
@@ -161,6 +170,7 @@ func init() {
 				"value-of", "variable", "when", "with-param",
 				"analyze-string", "matching-substring", "non-matching-substring",
 				"comment", "document", "function", "import", "include",
+				"character-map", "decimal-format", "namespace-alias",
 				"key", "mode", "output", "source-document", "strip-space",
 				"preserve-space", "stylesheet", "transform", "try", "catch",
 				"fork", "where-populated", "on-empty", "on-non-empty", "map",
@@ -248,6 +258,8 @@ type TransformContext struct {
 	params             map[string]goxpath.Sequence       // TransformOptions.Parameters
 	evaluated          map[string]*goxpath.Expression    // parsed target expressions of xsl:evaluate
 	privateFunctions   map[*goxpath.Function]bool        // stylesheet functions that xsl:evaluate must not call
+	replacedVars       []replacedVar                     // variables to restore at the end of their scopes (scope.go)
+	freePrefix         *goxml.Element                    // element whose prefix may change, see declareNamespace
 	lastAtomic         map[goxml.Appender]atomicMark     // per node-content output: shape after its last atomic value
 }
 
@@ -763,7 +775,12 @@ func (tc *TransformContext) evalGlobalDecl(decl GlobalDecl) error {
 		return nil
 	}
 	if !decl.IsParam {
-		return decl.Var.Execute(tc)
+		value, err := decl.Var.value(tc)
+		if err != nil {
+			return err
+		}
+		tc.XPath.SetVariable(decl.Var.Name, value)
+		return nil
 	}
 	var values map[string]goxpath.Sequence
 	if val, ok := tc.params[decl.Param.Name]; ok {
@@ -795,12 +812,7 @@ func (tc *TransformContext) ExecuteTemplate(tmpl *TemplateBody) error {
 
 func (tc *TransformContext) executeBody(tmpl *TemplateBody) error {
 	return tc.withStaticContext(tmpl.BaseURI, tmpl.scope, func() error {
-		for _, instr := range tmpl.Instructions {
-			if err := instr.Execute(tc); err != nil {
-				return err
-			}
-		}
-		return nil
+		return tc.executeAll(tmpl.Instructions)
 	})
 }
 
@@ -809,27 +821,30 @@ func (tc *TransformContext) executeBody(tmpl *TemplateBody) error {
 // --------------------------------------------------------------------------
 
 func (instr *LiteralElement) Execute(ctx *TransformContext) error {
+	ss := ctx.Stylesheet
+	namespace, prefix := instr.Namespace, instr.Prefix
 	elt := goxml.NewElement()
+	if alias, ok := ss.namespaceAliases[namespace]; ok {
+		namespace, prefix = alias.uri, alias.prefix
+	} else if namespace != "" && instr.namespaces.copied[prefix] != namespace {
+		// The namespace is excluded, so there is no namespace node for the prefix.
+		defer func(prev *goxml.Element) { ctx.freePrefix = prev }(ctx.freePrefix)
+		ctx.freePrefix = elt
+	}
 	elt.Name = instr.Name
-	elt.Prefix = instr.Prefix
-	// Propagate result namespaces to root-level output elements only.
-	// Child elements inherit namespace declarations in XML.
-	parentDefault := ""
-	switch out := ctx.output().(type) {
-	case *goxml.XMLDocument, *itemList:
-		maps.Copy(elt.Namespaces, ctx.Stylesheet.ResultNamespaces)
-		parentDefault = elt.Namespaces[""]
-	case *goxml.Element:
-		parentDefault = out.Namespaces[""]
-	}
-	// The element carries the binding of its own prefix, also of the default
-	// namespace, so that its namespace is known without its ancestors.
+	elt.Prefix = prefix
+	// The children inherit the namespaces of their parent.
+	_, hasParent := ctx.output().(*goxml.Element)
+	ss.copyNamespaces(elt, instr, !hasParent)
+	// The element carries the binding of its own prefix, so that its namespace
+	// is known without its ancestors.
 	switch {
-	case instr.Namespace != "":
-		elt.Namespaces[instr.Prefix] = instr.Namespace
-	case instr.Prefix == "" && parentDefault != "":
-		elt.Namespaces[""] = ""
+	case namespace != "" && namespace != xmlNS:
+		elt.Namespaces[prefix] = namespace
+	case prefix == "":
+		delete(elt.Namespaces, "")
 	}
+	inheritDefaultNamespace(ctx.output(), elt)
 	// Attributes from attribute sets come first, so that the element's own
 	// attributes override them.
 	if len(instr.UseAttributeSets) > 0 {
@@ -840,25 +855,20 @@ func (instr *LiteralElement) Execute(ctx *TransformContext) error {
 			return err
 		}
 	}
-	for _, attr := range instr.Attributes {
+	for i := range instr.Attributes {
+		attr := &instr.Attributes[i]
 		val, err := ctx.evalAVT(attr.Value)
 		if err != nil {
 			return fmt.Errorf("literal element %s attribute %s: %w", instr.Name, attr.Name, err)
 		}
-		attrName := xml.Name{Local: attr.Name, Space: attr.Namespace}
-		elt.SetAttribute(xml.Attr{
-			Name:  attrName,
-			Value: val,
-		})
+		ss.setLiteralAttribute(elt, attr, val)
 	}
 
 	ctx.output().Append(elt)
 
 	ctx.pushOutput(elt)
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
+	if err := ctx.executeAll(instr.Children); err != nil {
+		return err
 	}
 	ctx.popOutput()
 
@@ -1037,15 +1047,18 @@ func (instr *XSLForEach) Execute(ctx *TransformContext) error {
 			ctx.CurrentItem = item
 		}
 
+		start := len(ctx.replacedVars)
 		for _, child := range instr.Children {
 			// Reset position/size before each child instruction,
 			// because XPath evaluation may change ctx.size as a side effect.
 			ctx.XPath.Ctx.Pos = i + 1
 			ctx.XPath.Ctx.SetSize(seqLen)
 			if err := child.Execute(ctx); err != nil {
+				ctx.leaveScope(start)
 				return err
 			}
 		}
+		ctx.leaveScope(start)
 
 		ctx.CurrentNode = prevNode
 		ctx.CurrentItem = prevItem
@@ -1106,20 +1119,14 @@ func (instr *XSLIterate) Execute(ctx *TransformContext) error {
 		}
 		ctx.XPath.Ctx.Store["xsl:iterate:next-params"] = nil
 
-		for _, child := range instr.Children {
-			if childErr := child.Execute(ctx); childErr != nil {
-				if errors.Is(childErr, errIterateBreak) {
-					broken = true
-					break
-				}
-				if errors.Is(childErr, errNextIteration) {
-					break
-				}
+		if childErr := ctx.executeAll(instr.Children); childErr != nil {
+			if !isIterateSignal(childErr) {
 				ctx.CurrentNode = prevNode
 				ctx.CurrentItem = prevItem
 				ctx.XPath.Ctx = origCtx
 				return childErr
 			}
+			broken = errors.Is(childErr, errIterateBreak)
 		}
 
 		ctx.CurrentNode = prevNode
@@ -1149,12 +1156,10 @@ func (instr *XSLIterate) Execute(ctx *TransformContext) error {
 	if !broken && len(instr.OnCompletion) > 0 {
 		prevNode := ctx.CurrentNode
 		ctx.CurrentNode = nil
-		for _, child := range instr.OnCompletion {
-			if childErr := child.Execute(ctx); childErr != nil {
-				ctx.CurrentNode = prevNode
-				ctx.XPath.Ctx = origCtx
-				return childErr
-			}
+		if childErr := ctx.executeAll(instr.OnCompletion); childErr != nil {
+			ctx.CurrentNode = prevNode
+			ctx.XPath.Ctx = origCtx
+			return childErr
 		}
 		ctx.CurrentNode = prevNode
 	}
@@ -1177,10 +1182,8 @@ func (instr *XSLNextIteration) Execute(ctx *TransformContext) error {
 
 func (instr *XSLBreak) Execute(ctx *TransformContext) error {
 	// Execute any content children before breaking.
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
+	if err := ctx.executeAll(instr.Children); err != nil {
+		return err
 	}
 	return errIterateBreak
 }
@@ -1213,12 +1216,7 @@ func (instr *XSLIf) Execute(ctx *TransformContext) error {
 	if !boolVal {
 		return nil
 	}
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ctx.executeAll(instr.Children)
 }
 
 func (instr *XSLChoose) Execute(ctx *TransformContext) error {
@@ -1242,12 +1240,7 @@ func (instr *XSLChoose) Execute(ctx *TransformContext) error {
 		}
 	}
 	// No xsl:when matched → execute xsl:otherwise if present.
-	for _, child := range instr.Otherwise {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ctx.executeAll(instr.Otherwise)
 }
 
 // variableContent evaluates the sequence constructor of a variable. Without
@@ -1269,12 +1262,21 @@ func (ctx *TransformContext) variableContent(children []Instruction, tree bool) 
 }
 
 func (instr *XSLVariable) Execute(ctx *TransformContext) error {
+	val, err := instr.value(ctx)
+	if err != nil {
+		return err
+	}
+	ctx.declareVariable(instr.Name, val)
+	return nil
+}
+
+// value evaluates the variable.
+func (instr *XSLVariable) value(ctx *TransformContext) (goxpath.Sequence, error) {
 	val, err := ctx.evalBinding(instr.Select, instr.Children, instr.As, "XTTE0570")
 	if err != nil {
-		return fmt.Errorf("xsl:variable name='%s': %w", instr.Name, err)
+		return nil, fmt.Errorf("xsl:variable name='%s': %w", instr.Name, err)
 	}
-	ctx.XPath.SetVariable(instr.Name, val)
-	return nil
+	return val, nil
 }
 
 func (instr *XSLCopyOf) Execute(ctx *TransformContext) error {
@@ -1305,31 +1307,20 @@ func (instr *XSLSequence) Execute(ctx *TransformContext) error {
 }
 
 func (instr *XSLElement) Execute(ctx *TransformContext) error {
-	name, err := ctx.evalAVT(instr.Name)
+	name, uri, err := instr.resolveName(ctx)
 	if err != nil {
-		return fmt.Errorf("xsl:element name: %w", err)
+		return err
 	}
-
 	elt := goxml.NewElement()
-
-	// Handle prefix:localname.
-	if before, after, ok := strings.Cut(name, ":"); ok {
-		elt.Prefix = before
-		elt.Name = after
-	} else {
-		elt.Name = name
+	elt.Prefix, elt.Name = name.prefix, name.local
+	if uri != "" {
+		elt.Namespaces[elt.Prefix] = uri
 	}
+	inheritDefaultNamespace(ctx.output(), elt)
 
-	// Set namespace if provided.
-	if len(instr.Namespace.Parts) > 0 {
-		ns, err := ctx.evalAVT(instr.Namespace)
-		if err != nil {
-			return fmt.Errorf("xsl:element namespace: %w", err)
-		}
-		if ns != "" && elt.Prefix != "" {
-			elt.Namespaces[elt.Prefix] = ns
-		}
-	}
+	// The prefix of this element is not a namespace node, see declareNamespace.
+	defer func(prev *goxml.Element) { ctx.freePrefix = prev }(ctx.freePrefix)
+	ctx.freePrefix = elt
 
 	ctx.output().Append(elt)
 
@@ -1337,14 +1328,60 @@ func (instr *XSLElement) Execute(ctx *TransformContext) error {
 	if err := ctx.applyAttributeSets(instr.UseAttributeSets); err != nil {
 		return err
 	}
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
+	if err := ctx.executeAll(instr.Children); err != nil {
+		return err
 	}
 	ctx.popOutput()
 
 	return nil
+}
+
+// lexicalQName is a QName with the prefix that it has in the stylesheet.
+type lexicalQName struct {
+	prefix, local string
+}
+
+// resolveName returns the name and the namespace of the new element. The prefix
+// in the name attribute is a proposal if there is a namespace attribute.
+func (instr *XSLElement) resolveName(ctx *TransformContext) (name lexicalQName, uri string, err error) {
+	str, err := ctx.evalAVT(instr.Name)
+	if err != nil {
+		return name, "", fmt.Errorf("xsl:element name: %w", err)
+	}
+	str = strings.TrimSpace(str)
+	before, after, hasPrefix := strings.Cut(str, ":")
+	if hasPrefix {
+		name = lexicalQName{before, after}
+	} else {
+		name = lexicalQName{"", str}
+	}
+	if !isNCName(name.local) || hasPrefix && !isNCName(name.prefix) {
+		return name, "", fmt.Errorf("XTDE0820: xsl:element name='%s' is not a valid name", str)
+	}
+	if instr.Namespace == nil {
+		if name.prefix == "xml" {
+			return name, xmlNS, nil
+		}
+		uri, ok := instr.inScope[name.prefix]
+		if !ok && hasPrefix {
+			return name, "", fmt.Errorf("XTDE0830: xsl:element name='%s': the prefix is not declared", str)
+		}
+		return name, uri, nil
+	}
+	if uri, err = ctx.evalAVT(*instr.Namespace); err != nil {
+		return name, "", fmt.Errorf("xsl:element namespace: %w", err)
+	}
+	switch {
+	case uri == xmlnsNS:
+		return name, "", fmt.Errorf("XTDE0835: xsl:element namespace='%s' is not allowed", uri)
+	case uri == "":
+		name.prefix = ""
+	case uri == xmlNS:
+		name.prefix = "xml"
+	case name.prefix == "xml" || name.prefix == "xmlns":
+		name.prefix = "ns"
+	}
+	return name, uri, nil
 }
 
 func (instr *XSLComment) Execute(ctx *TransformContext) error {
@@ -1391,27 +1428,30 @@ func (instr *XSLProcessingInstruction) Execute(ctx *TransformContext) error {
 
 func (instr *XSLMessage) Execute(ctx *TransformContext) error {
 	var text string
-	if instr.Select != "" {
-		result, err := ctx.evalXPath(instr.Select)
-		if err != nil {
-			if !instr.Terminate {
-				// Per XSLT 3.0 spec, dynamic errors in non-terminating
-				// xsl:message must not cause the transformation to fail.
-				return nil
+	err := ctx.attempt(func() error {
+		if instr.Select != "" {
+			result, err := ctx.evalXPath(instr.Select)
+			if err != nil {
+				return fmt.Errorf("xsl:message select='%s': %w", instr.Select, err)
 			}
-			return fmt.Errorf("xsl:message select='%s': %w", instr.Select, err)
-		}
-		text = joinSimpleContent(result, " ")
-	} else if len(instr.Children) > 0 {
-		// The message is a document node with this content.
-		doc, err := ctx.variableContent(instr.Children, true)
-		if err != nil {
-			if !instr.Terminate {
-				return nil
+			text = joinSimpleContent(result, " ")
+		} else if len(instr.Children) > 0 {
+			// The message is a document node with this content.
+			doc, err := ctx.variableContent(instr.Children, true)
+			if err != nil {
+				return err
 			}
-			return err
+			text = doc.Stringvalue()
 		}
-		text = doc.Stringvalue()
+		return nil
+	})
+	if err != nil {
+		if !instr.Terminate {
+			// Per XSLT 3.0 spec, dynamic errors in non-terminating
+			// xsl:message must not cause the transformation to fail.
+			return nil
+		}
+		return err
 	}
 
 	if ctx.MessageHandler != nil {
@@ -1502,15 +1542,13 @@ func (instr *XSLAnalyzeString) Execute(ctx *TransformContext) error {
 			prevNode := ctx.CurrentNode
 			prevItem := ctx.CurrentItem
 			ctx.CurrentItem = seg.text
-			for _, child := range instr.NonMatching {
-				if err := child.Execute(ctx); err != nil {
-					ctx.CurrentNode = prevNode
-					ctx.CurrentItem = prevItem
-					ctx.XPath.Ctx.Store["regex-groups"] = prevGroups
-					ctx.XPath.Ctx.Pos = prevPos
-					ctx.XPath.Ctx.SetSize(prevSize)
-					return err
-				}
+			if err := ctx.executeAll(instr.NonMatching); err != nil {
+				ctx.CurrentNode = prevNode
+				ctx.CurrentItem = prevItem
+				ctx.XPath.Ctx.Store["regex-groups"] = prevGroups
+				ctx.XPath.Ctx.Pos = prevPos
+				ctx.XPath.Ctx.SetSize(prevSize)
+				return err
 			}
 			ctx.CurrentNode = prevNode
 			ctx.CurrentItem = prevItem
@@ -1532,15 +1570,13 @@ func (instr *XSLAnalyzeString) Execute(ctx *TransformContext) error {
 			prevNode := ctx.CurrentNode
 			prevItem := ctx.CurrentItem
 			ctx.CurrentItem = seg.text
-			for _, child := range instr.Matching {
-				if err := child.Execute(ctx); err != nil {
-					ctx.CurrentNode = prevNode
-					ctx.CurrentItem = prevItem
-					ctx.XPath.Ctx.Store["regex-groups"] = prevGroups
-					ctx.XPath.Ctx.Pos = prevPos
-					ctx.XPath.Ctx.SetSize(prevSize)
-					return err
-				}
+			if err := ctx.executeAll(instr.Matching); err != nil {
+				ctx.CurrentNode = prevNode
+				ctx.CurrentItem = prevItem
+				ctx.XPath.Ctx.Store["regex-groups"] = prevGroups
+				ctx.XPath.Ctx.Pos = prevPos
+				ctx.XPath.Ctx.SetSize(prevSize)
+				return err
 			}
 			ctx.CurrentNode = prevNode
 			ctx.CurrentItem = prevItem
@@ -1777,15 +1813,13 @@ func (instr *XSLSourceDocument) Execute(ctx *TransformContext) error {
 	ctx.XPath.Ctx.SetSize(1)
 
 	// Execute children.
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			ctx.CurrentNode = prevNode
-			ctx.CurrentItem = prevItem
-			ctx.XPath.Ctx.SetContextSequence(prevSeq)
-			ctx.XPath.Ctx.Pos = prevPos
-			ctx.XPath.Ctx.SetSize(prevSize)
-			return err
-		}
+	if err := ctx.executeAll(instr.Children); err != nil {
+		ctx.CurrentNode = prevNode
+		ctx.CurrentItem = prevItem
+		ctx.XPath.Ctx.SetContextSequence(prevSeq)
+		ctx.XPath.Ctx.Pos = prevPos
+		ctx.XPath.Ctx.SetSize(prevSize)
+		return err
 	}
 
 	// Restore context.
@@ -1799,25 +1833,21 @@ func (instr *XSLSourceDocument) Execute(ctx *TransformContext) error {
 
 // Execute implements xsl:try by executing the try body and catching errors.
 func (instr *XSLTry) Execute(ctx *TransformContext) error {
-	var tryErr error
-	if instr.Select != "" {
-		result, err := ctx.evalXPath(instr.Select)
-		if err != nil {
-			tryErr = err
-		} else {
-			tryErr = ctx.appendSequence(result)
-		}
-	} else {
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				tryErr = err
-				break
+	// The result counts only if there is no error.
+	var list *itemList
+	tryErr := ctx.attempt(func() (err error) {
+		list, err = ctx.collectItems(func(*itemList) error {
+			return runSelectOrChildren(ctx, instr.Select, instr.Children)
+		})
+		return err
+	})
+	if tryErr == nil || isIterateSignal(tryErr) {
+		for _, item := range list.items {
+			if err := ctx.transferItem(item); err != nil {
+				return err
 			}
 		}
-	}
-
-	if tryErr == nil {
-		return nil
+		return tryErr
 	}
 
 	// Find matching catch clause.
@@ -1851,22 +1881,12 @@ func (catch *XSLCatch) execute(ctx *TransformContext) error {
 		}
 		return ctx.appendSequence(result)
 	}
-	for _, child := range catch.Children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ctx.executeAll(catch.Children)
 }
 
 // Execute implements a generic sequence constructor.
 func (instr *XSLSequenceConstructor) Execute(ctx *TransformContext) error {
-	for _, child := range instr.Children {
-		if err := child.Execute(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return ctx.executeAll(instr.Children)
 }
 
 // Execute implements xsl:namespace by adding a namespace declaration to the
@@ -1894,24 +1914,13 @@ func (instr *XSLNamespace) Execute(ctx *TransformContext) error {
 	// Add namespace to current output element, or create a namespace node
 	// if the output target is not an element (e.g. inside xsl:variable body).
 	if elt, ok := ctx.output().(*goxml.Element); ok {
-		if elt.Namespaces == nil {
-			elt.Namespaces = make(map[string]string)
-		}
-		// The default namespace must not change the name of the element.
-		if own := elt.Namespaces[""]; prefix == "" && elt.Prefix == "" && own != uri {
-			if own == "" {
-				return fmt.Errorf("XTDE0440: xsl:namespace declares the default namespace '%s' for the element %s, which is in no namespace", uri, elt.Name)
-			}
-			return fmt.Errorf("XTDE0430: xsl:namespace declares the default namespace '%s' for the element %s in the namespace '%s'", uri, elt.Name, own)
-		}
-		elt.Namespaces[prefix] = uri
-	} else {
-		ctx.output().Append(goxml.NamespaceNode{
-			ID:     goxml.NewID(),
-			Prefix: prefix,
-			URI:    uri,
-		})
+		return ctx.declareNamespace(elt, prefix, uri)
 	}
+	ctx.output().Append(goxml.NamespaceNode{
+		ID:     goxml.NewID(),
+		Prefix: prefix,
+		URI:    uri,
+	})
 	return nil
 }
 
@@ -1957,15 +1966,14 @@ func (instr *XSLCopy) Execute(ctx *TransformContext) error {
 		elt.Name = n.Name
 		elt.Prefix = n.Prefix
 		maps.Copy(elt.Namespaces, n.Namespaces)
+		inheritDefaultNamespace(ctx.output(), elt)
 		ctx.output().Append(elt)
 		ctx.pushOutput(elt)
 		if err := ctx.applyAttributeSets(instr.UseAttributeSets); err != nil {
 			return err
 		}
-		for _, child := range instr.Children {
-			if err := child.Execute(ctx); err != nil {
-				return err
-			}
+		if err := ctx.executeAll(instr.Children); err != nil {
+			return err
 		}
 		ctx.popOutput()
 	case *goxml.Attribute:

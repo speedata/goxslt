@@ -102,7 +102,11 @@ func (tc *TransformContext) buildKeyIndexFrom(keyName string, root goxml.XMLNode
 			tc.CurrentNode, tc.CurrentItem = node, nil
 			tc.XPath.Ctx.Pos = 1
 			tc.XPath.Ctx.SetSize(1)
-			value, err := tc.keyValue(&kd)
+			var value goxpath.Sequence
+			err := tc.attempt(func() (err error) {
+				value, err = tc.keyValue(&kd)
+				return err
+			})
 			if err != nil {
 				return
 			}

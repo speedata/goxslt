@@ -7,7 +7,10 @@ import (
 	"github.com/speedata/goxml"
 )
 
-const xmlNS = "http://www.w3.org/XML/1998/namespace"
+const (
+	xmlNS   = "http://www.w3.org/XML/1998/namespace"
+	xmlnsNS = "http://www.w3.org/2000/xmlns/"
+)
 
 // spaceRule is one NameTest of an xsl:strip-space or xsl:preserve-space
 // declaration.
