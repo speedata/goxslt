@@ -199,29 +199,6 @@ func init() {
 			return goxpath.Sequence{ctx.FunctionArityExists(ns, local, int(arity))}, nil
 		},
 	})
-	goxpath.RegisterFunction(&goxpath.Function{
-		Name:      "serialize",
-		Namespace: nsFN,
-		MinArg:    1,
-		MaxArg:    2,
-		F: func(ctx *goxpath.Context, args []goxpath.Sequence) (goxpath.Sequence, error) {
-			// fn:serialize($arg as item()*, $params as element(output:serialization-parameters)?)
-			// Simplified: serialize nodes to XML string.
-			var sb strings.Builder
-			for _, item := range args[0] {
-				switch n := item.(type) {
-				case *goxml.XMLDocument, goxml.CharData, goxml.Comment, goxml.ProcInst:
-					serializeNode(&sb, n.(goxml.XMLNode), 0, "", goxml.NewNamespaceScope(nil))
-				case *goxml.Element:
-					// Declare the namespaces the element inherits from its ancestors.
-					serializeNode(&sb, n, 0, "", goxml.NewNamespaceScope(n.Parent))
-				default:
-					sb.WriteString(goxpath.ItemStringvalue(item))
-				}
-			}
-			return goxpath.Sequence{sb.String()}, nil
-		},
-	})
 }
 
 // TransformResult holds the primary and any secondary result documents.
