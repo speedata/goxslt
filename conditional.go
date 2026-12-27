@@ -30,10 +30,7 @@ type XSLConditionalContent struct {
 func wrapConditionalContent(instructions []Instruction, parent *goxml.Element) ([]Instruction, error) {
 	conditional, snapshot := false, false
 	for i, instr := range instructions {
-		if s, ok := instr.(*staticContext); ok {
-			instr = s.Instructions[0]
-		}
-		switch instr.(type) {
+		switch unwrapStaticContext(instr).(type) {
 		case *XSLOnEmpty:
 			if i != len(instructions)-1 {
 				return nil, fmt.Errorf("XTSE0010: xsl:on-empty must be the last instruction in a sequence constructor (line %d)", parent.Line)
@@ -170,14 +167,14 @@ func isDeemedEmpty(item goxpath.Item) bool {
 
 // run evaluates xsl:on-empty: its select expression or its content.
 func (instr *XSLOnEmpty) run(ctx *TransformContext) error {
-	return ctx.withStaticContext("", instr.DefaultCollation, func() error {
+	return ctx.withStaticContext("", instr.scope, func() error {
 		return runSelectOrChildren(ctx, instr.Select, instr.Children)
 	})
 }
 
 // run evaluates xsl:on-non-empty: its select expression or its content.
 func (instr *XSLOnNonEmpty) run(ctx *TransformContext) error {
-	return ctx.withStaticContext("", instr.DefaultCollation, func() error {
+	return ctx.withStaticContext("", instr.scope, func() error {
 		return runSelectOrChildren(ctx, instr.Select, instr.Children)
 	})
 }

@@ -104,15 +104,16 @@ func staticBaseURI(moduleURI string, elt *goxml.Element) string {
 }
 
 // staticContext executes instructions of an element that changes the static
-// context with an xml:base or a default-collation attribute.
+// context: with an xml:base or a default-collation attribute or with namespace
+// declarations.
 type staticContext struct {
-	Base         string            // the xml:base value, relative to the enclosing base URI, or ""
-	Collation    goxpath.Collation // the default collation, or nil if the element does not change it
+	Base         string // the xml:base value, relative to the enclosing base URI, or ""
+	Scope        staticScope
 	Instructions []Instruction
 }
 
 func (s *staticContext) Execute(tc *TransformContext) error {
-	return tc.withStaticContext(s.Base, s.Collation, func() error {
+	return tc.withStaticContext(s.Base, s.Scope, func() error {
 		for _, instr := range s.Instructions {
 			if err := instr.Execute(tc); err != nil {
 				return err
@@ -122,31 +123,35 @@ func (s *staticContext) Execute(tc *TransformContext) error {
 	})
 }
 
-// wrapStaticContext returns instr in a staticContext if elt has an xml:base or
-// a default-collation attribute. xsl:on-empty and xsl:on-non-empty keep their
-// type, wrapConditionalContent looks for them.
+// wrapStaticContext returns instr in a staticContext if elt changes the static
+// context. xsl:on-empty and xsl:on-non-empty keep their type,
+// wrapConditionalContent looks for them.
 func wrapStaticContext(elt *goxml.Element, instr Instruction) Instruction {
 	base, _ := xmlBase(elt)
-	coll := ownDefaultCollation(elt)
-	if base == "" && coll == nil {
+	scope := ownScope(elt)
+	if base == "" && scope.isEmpty() {
 		return instr
 	}
 	if elt.Namespaces[elt.Prefix] == xslNS && (elt.Name == "on-empty" || elt.Name == "on-non-empty") {
 		return instr
 	}
-	return &staticContext{Base: base, Collation: coll, Instructions: []Instruction{instr}}
+	return &staticContext{Base: base, Scope: scope, Instructions: []Instruction{instr}}
+}
+
+// unwrapStaticContext returns the instruction that wrapStaticContext got.
+func unwrapStaticContext(instr Instruction) Instruction {
+	if s, ok := instr.(*staticContext); ok && len(s.Instructions) == 1 {
+		return s.Instructions[0]
+	}
+	return instr
 }
 
 // withStaticContext runs f with the static base URI base, resolved against the
-// current one, and the default collation coll. An empty base, a base that
-// cannot be resolved and a nil coll leave the current ones.
-func (tc *TransformContext) withStaticContext(base string, coll goxpath.Collation, f func() error) error {
+// current one, and with scope. An empty base and a base that cannot be resolved
+// leave the current one.
+func (tc *TransformContext) withStaticContext(base string, scope staticScope, f func() error) error {
 	ctx := tc.XPath.Ctx
-	if coll != nil {
-		saved := ctx.DefaultCollation
-		ctx.DefaultCollation = coll
-		defer func() { ctx.DefaultCollation = saved }()
-	}
+	defer scope.enter(ctx)()
 	if base == "" {
 		return f()
 	}

@@ -331,16 +331,15 @@ func (p *UnionPattern) DefaultPriority() float64 { return -0.5 }
 // KeyPattern matches a node if it appears in the result of
 // key(KeyName, ValueExpr). Used for match="key('k', 'val')" patterns.
 type KeyPattern struct {
-	KeyName    string            // expanded key name
-	ValueExpr  string            // second argument (string literal or XPath expression)
-	Namespaces map[string]string // for XPath evaluation of ValueExpr
+	KeyName   string // expanded key name
+	ValueExpr string // second argument (string literal or XPath expression)
 }
 
 func (p *KeyPattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 	if ctx == nil || ctx.KeyLookup == nil {
 		return false
 	}
-	nodes := ctx.KeyLookup(p.KeyName, p.ValueExpr, p.Namespaces)
+	nodes := ctx.KeyLookup(p.KeyName, p.ValueExpr)
 	nodeID := node.GetID()
 	for _, n := range nodes {
 		if n.GetID() == nodeID {

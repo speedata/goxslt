@@ -40,7 +40,7 @@ func (cc *compileContext) keyCollation(elt *goxml.Element) (goxpath.Collation, e
 // expressions and patterns of its element and the descendants, but not to
 // xsl:sort (XSLT 3.0 §3.7.1). prepareDefaultCollation reduces it to one absolute
 // URI before anything is compiled. At run time, DefaultCollation of the XPath
-// context holds the collation, see withStaticContext.
+// context holds the collation, see staticScope.
 
 // defaultCollationAttr returns the default-collation attribute of elt or nil. It
 // is in the XSLT namespace on elements that are not XSLT elements.
@@ -100,14 +100,4 @@ func defaultCollation(elt *goxml.Element) goxpath.Collation {
 		}
 	}
 	return goxpath.CodepointCollation()
-}
-
-// inDefaultCollation returns the content of elt, which is not an instruction,
-// such that it runs with the default collation of elt.
-func inDefaultCollation(elt *goxml.Element, content []Instruction) []Instruction {
-	coll := ownDefaultCollation(elt)
-	if coll == nil || len(content) == 0 {
-		return content
-	}
-	return []Instruction{&staticContext{Collation: coll, Instructions: content}}
 }

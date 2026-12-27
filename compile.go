@@ -393,7 +393,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return err
 			}
 			cc.ss.GlobalParams = append(cc.ss.GlobalParams, p)
-			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt)})
+			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: true, Param: &cc.ss.GlobalParams[len(cc.ss.GlobalParams)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), scope: declarationScope(elt)})
 			cc.markStatic(elt, &cc.ss.GlobalDecls[len(cc.ss.GlobalDecls)-1])
 		case "variable":
 			v, err := compileVariable(elt)
@@ -405,7 +405,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				return fmt.Errorf("XPST0008: global variable $%s references itself in its own definition (line %d)", v.Name, elt.Line)
 			}
 			cc.ss.GlobalVars = append(cc.ss.GlobalVars, *v)
-			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), DefaultCollation: defaultCollation(elt)})
+			cc.ss.GlobalDecls = append(cc.ss.GlobalDecls, GlobalDecl{IsParam: false, Var: &cc.ss.GlobalVars[len(cc.ss.GlobalVars)-1], BaseURI: staticBaseURI(cc.moduleURI, elt), scope: declarationScope(elt)})
 			cc.markStatic(elt, &cc.ss.GlobalDecls[len(cc.ss.GlobalDecls)-1])
 		case "key":
 			name := attrValue(elt, "name")
@@ -467,7 +467,7 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				Collation:           coll,
 				BackwardsCompatible: effectiveVersion(elt) < 2,
 				BaseURI:             staticBaseURI(cc.moduleURI, elt),
-				DefaultCollation:    defaultCollation(elt),
+				scope:               declarationScope(elt),
 			})
 		case "mode":
 			name := attrValue(elt, "name")
@@ -577,13 +577,13 @@ type Stylesheet struct {
 
 // GlobalDecl represents a top-level parameter or variable in declaration order.
 type GlobalDecl struct {
-	IsParam          bool
-	Param            *TemplateParam
-	Var              *XSLVariable
-	BaseURI          string            // static base URI of the declaration
-	DefaultCollation goxpath.Collation // default collation of the declaration
-	Static           bool              // static="yes": Value has been computed during compilation
-	Value            goxpath.Sequence
+	IsParam bool
+	Param   *TemplateParam
+	Var     *XSLVariable
+	BaseURI string      // static base URI of the declaration
+	scope   staticScope // namespaces and default collation of the declaration
+	Static  bool        // static="yes": Value has been computed during compilation
+	Value   goxpath.Sequence
 }
 
 func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
@@ -606,7 +606,7 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 	}
 	body.importsFrom = cc.importsFrom
 	body.BaseURI = staticBaseURI(cc.moduleURI, elt)
-	body.DefaultCollation = defaultCollation(elt)
+	body.scope = declarationScope(elt)
 
 	// Parse optional as attribute for return type checking.
 	if asStr := attrValue(elt, "as"); asStr != "" {
@@ -1067,11 +1067,11 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		if sel != "" && len(children) > 0 {
 			return nil, fmt.Errorf("XTSE3185: xsl:%s must not have both a select attribute and content (line %d)", elt.Name, elt.Line)
 		}
-		coll := ownDefaultCollation(elt)
+		scope := ownScope(elt)
 		if elt.Name == "on-empty" {
-			return &XSLOnEmpty{Select: sel, Children: children, DefaultCollation: coll}, nil
+			return &XSLOnEmpty{Select: sel, Children: children, scope: scope}, nil
 		}
-		return &XSLOnNonEmpty{Select: sel, Children: children, DefaultCollation: coll}, nil
+		return &XSLOnNonEmpty{Select: sel, Children: children, scope: scope}, nil
 
 	case "fallback":
 		// xsl:fallback in a supported instruction is ignored. The fallback of
@@ -1106,7 +1106,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 				if err != nil {
 					return nil, err
 				}
-				fallbackChildren = append(fallbackChildren, children...)
+				fallbackChildren = append(fallbackChildren, inOwnScope(childElt, children)...)
 			}
 		}
 		if len(fallbackChildren) > 0 {
@@ -1137,13 +1137,13 @@ func compileChoose(elt *goxml.Element, expandText bool, namespaces map[string]st
 			if err != nil {
 				return nil, err
 			}
-			choose.When = append(choose.When, XSLWhen{Test: test, Children: children, DefaultCollation: ownDefaultCollation(childElt)})
+			choose.When = append(choose.When, XSLWhen{Test: test, Children: children, scope: ownScope(childElt)})
 		case "otherwise":
 			children, err := compileChildren(childElt, expandText, namespaces)
 			if err != nil {
 				return nil, err
 			}
-			choose.Otherwise = inDefaultCollation(childElt, children)
+			choose.Otherwise = inOwnScope(childElt, children)
 		}
 	}
 	if len(choose.When) == 0 {
@@ -1365,7 +1365,7 @@ func compileAttribute(elt *goxml.Element, expandText bool, namespaces map[string
 
 // compileParam compiles an xsl:param element.
 func compileParam(elt *goxml.Element, expandText bool, namespaces map[string]string) (TemplateParam, error) {
-	p := TemplateParam{Name: attrValue(elt, "name"), Select: attrValue(elt, "select"), DefaultCollation: ownDefaultCollation(elt)}
+	p := TemplateParam{Name: attrValue(elt, "name"), Select: attrValue(elt, "select"), scope: ownScope(elt)}
 	if p.Name == "" {
 		return p, fmt.Errorf("XSLT: xsl:param missing name attribute (line %d)", elt.Line)
 	}
@@ -1400,7 +1400,7 @@ func compileWithParams(elt *goxml.Element, expandText bool, namespaces map[strin
 		if !ok || childElt.Namespaces[childElt.Prefix] != xslNS || childElt.Name != "with-param" {
 			continue
 		}
-		wp := XSLWithParam{Name: attrValue(childElt, "name"), Select: attrValue(childElt, "select"), DefaultCollation: ownDefaultCollation(childElt)}
+		wp := XSLWithParam{Name: attrValue(childElt, "name"), Select: attrValue(childElt, "select"), scope: ownScope(childElt)}
 		if wp.Name == "" {
 			return nil, fmt.Errorf("XSLT: xsl:with-param missing name attribute (line %d)", childElt.Line)
 		}
@@ -1481,7 +1481,7 @@ func compileIterate(elt *goxml.Element, sel string, expandText bool, namespaces 
 						return nil, err
 					}
 				}
-				onCompletion = inDefaultCollation(n, onCompletion)
+				onCompletion = inOwnScope(n, onCompletion)
 			} else if childNS == xslNS && n.Name == "fallback" {
 				// xsl:fallback is ignored when the processor supports the instruction.
 				pastParams = true
@@ -1569,7 +1569,7 @@ func (cc *compileContext) compileFunction(elt *goxml.Element) error {
 		return err
 	}
 	body.BaseURI = staticBaseURI(cc.moduleURI, elt)
-	body.DefaultCollation = defaultCollation(elt)
+	body.scope = declarationScope(elt)
 
 	if err := rejectTunnelParams(body.Params, "function "+name); err != nil {
 		return err
@@ -1755,7 +1755,7 @@ func extractSorts(elt *goxml.Element, expandText bool, namespaces map[string]str
 			Select: sel, Children: children, Order: orderAVT, DataType: dataTypeAVT,
 			DataTypeExplicit: dataTypeExplicit,
 			Lang:             lang, CaseOrder: caseOrderAVT, Stable: stable, Collation: collation,
-			DefaultCollation: ownDefaultCollation(childElt),
+			scope: ownScope(childElt),
 		})
 	}
 	return sorts, nil
@@ -2155,22 +2155,30 @@ func patternNamespaces(elt *goxml.Element) map[string]string {
 	}
 	delete(namespaces, "")
 	for e, ok := elt, true; ok && e != nil; e, ok = e.Parent.(*goxml.Element) {
-		// The attribute is in no namespace on XSLT elements, and in the
-		// XSLT namespace on literal result elements.
-		wantNS := ""
-		if e.Namespaces[e.Prefix] != xslNS {
-			wantNS = xslNS
-		}
-		for _, attr := range e.Attributes() {
-			if attr.Name == "xpath-default-namespace" && attr.Namespace == wantNS {
-				if attr.Value != "" {
-					namespaces[""] = attr.Value
-				}
-				return namespaces
+		if uri, found := ownXPathDefaultNamespace(e); found {
+			if uri != "" {
+				namespaces[""] = uri
 			}
+			return namespaces
 		}
 	}
 	return namespaces
+}
+
+// ownXPathDefaultNamespace returns the value of the xpath-default-namespace
+// attribute of elt. The attribute is in no namespace on XSLT elements, and in
+// the XSLT namespace on literal result elements.
+func ownXPathDefaultNamespace(elt *goxml.Element) (string, bool) {
+	wantNS := ""
+	if elt.Namespaces[elt.Prefix] != xslNS {
+		wantNS = xslNS
+	}
+	for _, attr := range elt.Attributes() {
+		if attr.Name == "xpath-default-namespace" && attr.Namespace == wantNS {
+			return attr.Value, true
+		}
+	}
+	return "", false
 }
 
 // isEQNameOnly returns true if s is a simple Q{uri}local EQName (with no path steps).
@@ -2486,7 +2494,7 @@ func compileTry(elt *goxml.Element, expandText bool, namespaces map[string]strin
 				Children: catchChildren,
 				Select:   attrValue(childElt, "select"),
 
-				DefaultCollation: ownDefaultCollation(childElt),
+				scope: ownScope(childElt),
 			})
 		}
 	}
@@ -2549,13 +2557,13 @@ func compileAnalyzeString(elt *goxml.Element, expandText bool, namespaces map[st
 			if err != nil {
 				return nil, err
 			}
-			instr.Matching = inDefaultCollation(childElt, children)
+			instr.Matching = inOwnScope(childElt, children)
 		case "non-matching-substring":
 			children, err := compileChildren(childElt, expandText, namespaces)
 			if err != nil {
 				return nil, err
 			}
-			instr.NonMatching = inDefaultCollation(childElt, children)
+			instr.NonMatching = inOwnScope(childElt, children)
 		}
 	}
 
@@ -2710,9 +2718,8 @@ func parseKeyPattern(s string, namespaces map[string]string) (*KeyPattern, error
 	valueExpr := strings.TrimSpace(args[1])
 
 	return &KeyPattern{
-		KeyName:    expandedName,
-		ValueExpr:  valueExpr,
-		Namespaces: namespaces,
+		KeyName:   expandedName,
+		ValueExpr: valueExpr,
 	}, nil
 }
 

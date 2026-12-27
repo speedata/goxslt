@@ -74,13 +74,22 @@ func TestSortContent(t *testing.T) {
 // checkSaxon checks that the output of Saxon contains want.
 func checkSaxon(t *testing.T, jar, style, source, want string) {
 	t.Helper()
+	if out := runSaxon(t, jar, style, source); !strings.Contains(out, want) {
+		t.Errorf("Saxon: want %s, got %s", want, out)
+	}
+}
+
+// runSaxon returns the output of Saxon.
+func runSaxon(t *testing.T, jar, style, source string) string {
+	t.Helper()
 	dir := t.TempDir()
 	writeFile(t, dir, "s.xsl", style)
 	writeFile(t, dir, "s.xml", source)
 	out, err := exec.Command("java", "-cp", jar, "net.sf.saxon.Transform", "-s:"+filepath.Join(dir, "s.xml"), "-xsl:"+filepath.Join(dir, "s.xsl")).CombinedOutput()
-	if err != nil || !strings.Contains(string(out), want) {
-		t.Errorf("Saxon: want %s, got %s (%v)", want, out, err)
+	if err != nil {
+		t.Errorf("Saxon: %s (%v)", out, err)
 	}
+	return string(out)
 }
 
 func TestSortSelectAndContent(t *testing.T) {

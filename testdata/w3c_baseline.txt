@@ -778,6 +778,7 @@ attr/xpath-default-namespace/xpath-default-namespace-0201
 attr/xpath-default-namespace/xpath-default-namespace-0202
 attr/xpath-default-namespace/xpath-default-namespace-0401
 attr/xpath-default-namespace/xpath-default-namespace-0501
+attr/xpath-default-namespace/xpath-default-namespace-0502
 attr/xpath-default-namespace/xpath-default-namespace-0901
 attr/xpath-default-namespace/xpath-default-namespace-1001
 attr/xpath-default-namespace/xpath-default-namespace-1101
@@ -1741,6 +1742,7 @@ expr/predicate/predicate-049
 expr/predicate/predicate-050
 expr/predicate/predicate-051
 expr/predicate/predicate-052
+expr/predicate/predicate-053
 expr/predicate/predicate-054
 expr/predicate/predicate-055
 expr/predicate/predicate-056
@@ -2083,6 +2085,7 @@ fn/format-number/format-number-059
 fn/format-number/format-number-060n
 fn/format-number/format-number-061
 fn/format-number/format-number-062
+fn/format-number/format-number-063
 fn/format-number/format-number-064
 fn/format-number/format-number-065
 fn/format-number/format-number-066
@@ -2525,6 +2528,8 @@ fn/system-property/system-property-020
 fn/system-property/system-property-021
 fn/system-property/system-property-022
 fn/system-property/system-property-023
+fn/system-property/system-property-024
+fn/system-property/system-property-025
 fn/transform/transform-001
 fn/transform/transform-007
 fn/unparsed-text-lines/unparsed-text-lines-001
@@ -2854,6 +2859,7 @@ insn/copy/copy-0201
 insn/copy/copy-0202
 insn/copy/copy-0203
 insn/copy/copy-0401
+insn/copy/copy-0501
 insn/copy/copy-0609
 insn/copy/copy-0610
 insn/copy/copy-0611
@@ -3924,8 +3930,6 @@ misc/error/error-FORG0001a
 misc/error/error-FORG0006a
 misc/error/error-FORG0006b
 misc/error/error-FORX0002a
-misc/error/error-XPDY0002a
-misc/error/error-XPDY0002b
 misc/error/error-XPDY0050a
 misc/error/error-XPDY0050b
 misc/error/error-XPDY0050c
@@ -3950,7 +3954,6 @@ misc/error/error-XPST0017a
 misc/error/error-XPST0017b
 misc/error/error-XPST0081a
 misc/error/error-XPTY0004a
-misc/error/error-XPTY0004f
 misc/error/error-XPTY0019a
 misc/error/error-XPTY0020a
 misc/error/error-XPTY0020b
@@ -5761,6 +5764,7 @@ type/namespace/namespace-5101
 type/namespace/namespace-5401
 type/namespace/namespace-5501
 type/namespace/namespace-5901
+type/namespace/namespace-5903
 type/namespace/namespace-6001
 type/namespace/namespace-6201
 type/node/node-0101
@@ -5959,6 +5963,7 @@ type/type/type-0162
 type/type/type-0163
 type/type/type-0164
 type/type/type-0167
+type/type/type-0168b
 type/type/type-0169
 type/type/type-0170
 type/type/type-0171

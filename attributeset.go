@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/speedata/goxml"
-	"github.com/speedata/goxpath"
 )
 
 // AttributeSet is a named attribute set (XSLT 3.0 section 10.2). All
@@ -19,10 +18,10 @@ type AttributeSet struct {
 
 // AttributeSetDecl is a single xsl:attribute-set declaration.
 type AttributeSetDecl struct {
-	UseAttributeSets []string          // expanded names from use-attribute-sets
-	Attributes       []Instruction     // compiled xsl:attribute children
-	BaseURI          string            // static base URI of the declaration
-	DefaultCollation goxpath.Collation // default collation of the declaration
+	UseAttributeSets []string      // expanded names from use-attribute-sets
+	Attributes       []Instruction // compiled xsl:attribute children
+	BaseURI          string        // static base URI of the declaration
+	scope            staticScope   // namespaces and default collation of the declaration
 	precedence       int
 	line             int
 }
@@ -79,7 +78,7 @@ func (cc *compileContext) compileAttributeSet(elt *goxml.Element) error {
 		precedence:       cc.precedence,
 		line:             elt.Line,
 		BaseURI:          staticBaseURI(cc.moduleURI, elt),
-		DefaultCollation: defaultCollation(elt),
+		scope:            declarationScope(elt),
 	}
 	for _, child := range elt.Children() {
 		switch n := child.(type) {
@@ -219,7 +218,7 @@ func (tc *TransformContext) expandAttributeSets(names []string) error {
 			if err := tc.expandAttributeSets(decl.UseAttributeSets); err != nil {
 				return err
 			}
-			err := tc.withStaticContext(decl.BaseURI, decl.DefaultCollation, func() error {
+			err := tc.withStaticContext(decl.BaseURI, decl.scope, func() error {
 				for _, instr := range decl.Attributes {
 					if err := instr.Execute(tc); err != nil {
 						return fmt.Errorf("xsl:attribute-set '%s': %w", name, err)

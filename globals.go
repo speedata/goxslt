@@ -82,7 +82,7 @@ func (tc *TransformContext) evalGlobal(decl GlobalDecl) (goxpath.Sequence, error
 	tc.CurrentMode, tc.CurrentRule = tc.DefaultMode, nil
 	tc.tunnelParams, tc.builtInParams = nil, nil
 
-	err := tc.withStaticContext(decl.BaseURI, decl.DefaultCollation, func() error { return tc.evalGlobalDecl(decl) })
+	err := tc.withStaticContext(decl.BaseURI, decl.scope, func() error { return tc.evalGlobalDecl(decl) })
 	if err != nil {
 		return nil, err
 	}
