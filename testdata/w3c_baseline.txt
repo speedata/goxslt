@@ -2469,6 +2469,11 @@ fn/load-xquery-module/load-xquery-module-001
 fn/load-xquery-module/load-xquery-module-002
 fn/load-xquery-module/load-xquery-module-003
 fn/load-xquery-module/load-xquery-module-004
+fn/normalize-unicode/normalize-unicode-001
+fn/normalize-unicode/normalize-unicode-002
+fn/normalize-unicode/normalize-unicode-003
+fn/normalize-unicode/normalize-unicode-004
+fn/normalize-unicode/normalize-unicode-005
 fn/normalize-unicode/normalize-unicode-006
 fn/normalize-unicode/normalize-unicode-007
 fn/normalize-unicode/normalize-unicode-008
@@ -2875,6 +2880,9 @@ fn/xml-to-json/xml-to-json-D504
 fn/xml-to-json/xml-to-json-D505
 fn/xml-to-json/xml-to-json-D506
 fn/xml-to-json/xml-to-json-D507
+fn/xml-to-json/xml-to-json-D509
+fn/xml-to-json/xml-to-json-D510
+fn/xml-to-json/xml-to-json-D511
 insn/analyze-string/analyze-string-002
 insn/analyze-string/analyze-string-005
 insn/analyze-string/analyze-string-006

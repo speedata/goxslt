@@ -1248,10 +1248,7 @@ func compileLiteralElement(elt *goxml.Element, expandText bool, namespaces ...ma
 		if attr.Namespace == xslNS {
 			continue
 		}
-		// XML attribute value normalization: replace \t, \n, \r with space
-		// (Go's encoding/xml does not perform this normalization).
-		normalizedValue := strings.NewReplacer("\t", " ", "\n", " ", "\r", " ").Replace(attr.Value)
-		avt, err := parseAVT(normalizedValue)
+		avt, err := parseAVT(attr.Value)
 		if err != nil {
 			return nil, fmt.Errorf("XSLT: error parsing AVT in attribute %s: %w", attr.Name, err)
 		}
