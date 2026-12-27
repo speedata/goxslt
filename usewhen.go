@@ -97,7 +97,7 @@ func (cc *compileContext) prepareChildren(elt *goxml.Element, topLevel bool) err
 	strip := !preservesSpace(elt)
 	elt.RemoveChildren(func(n goxml.XMLNode) bool {
 		if cd, ok := n.(goxml.CharData); ok {
-			return strip && strings.Trim(cd.Contents, " \t\r\n") == ""
+			return strip && isXMLSpace(cd.Contents)
 		}
 		c, ok := n.(*goxml.Element)
 		return ok && excluded[c]
@@ -318,7 +318,7 @@ func (cc *compileContext) declareStatic(elt *goxml.Element, topLevel bool) error
 		return err
 	}
 	for _, child := range elt.Children() {
-		if cd, ok := child.(goxml.CharData); ok && strings.TrimSpace(cd.Contents) == "" {
+		if cd, ok := child.(goxml.CharData); ok && isXMLSpace(cd.Contents) {
 			continue
 		}
 		switch child.(type) {

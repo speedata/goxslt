@@ -85,3 +85,12 @@ func (ctx *TransformContext) attempt(f func() error) error {
 func isIterateSignal(err error) bool {
 	return errors.Is(err, errIterateBreak) || errors.Is(err, errNextIteration)
 }
+
+// clearRule makes the current template rule absent, which every instruction
+// that changes the focus for its content must do (§6.8). The returned function
+// restores the rule.
+func (ctx *TransformContext) clearRule() func() {
+	rule := ctx.CurrentRule
+	ctx.CurrentRule = nil
+	return func() { ctx.CurrentRule = rule }
+}

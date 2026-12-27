@@ -85,7 +85,7 @@ func compileEvaluate(elt *goxml.Element, expandText bool, namespaces map[string]
 	for _, child := range elt.Children() {
 		switch c := child.(type) {
 		case goxml.CharData:
-			if strings.TrimSpace(c.Contents) != "" {
+			if !isXMLSpace(c.Contents) {
 				return nil, fmt.Errorf("XTSE0010: xsl:evaluate must not contain text (line %d)", elt.Line)
 			}
 		case *goxml.Element:

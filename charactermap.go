@@ -42,7 +42,7 @@ func (cc *compileContext) compileCharacterMap(elt *goxml.Element) error {
 	for _, child := range elt.Children() {
 		c, ok := child.(*goxml.Element)
 		if !ok {
-			if cd, ok := child.(goxml.CharData); ok && strings.TrimSpace(cd.Contents) != "" {
+			if cd, ok := child.(goxml.CharData); ok && !isXMLSpace(cd.Contents) {
 				return fmt.Errorf("XTSE0010: text is not allowed in xsl:character-map (line %d)", elt.Line)
 			}
 			continue

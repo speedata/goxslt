@@ -75,35 +75,6 @@ func (ctx *TransformContext) evalWithParams(withParams []XSLWithParam) (values, 
 	return values, tunnel, nil
 }
 
-// processBuiltIn runs the built-in rule of the current mode for the item. The
-// rule passes the parameters on to the templates it applies (§6.7).
-func (ctx *TransformContext) processBuiltIn(mode *Mode, item goxpath.Item, values map[string]goxpath.Sequence) error {
-	if mode.BuiltInRules == nil {
-		return nil
-	}
-	if node, ok := item.(goxml.XMLNode); ok {
-		saved := ctx.builtInParams
-		ctx.builtInParams = values
-		defer func() { ctx.builtInParams = saved }()
-		return mode.BuiltInRules.Process(node, ctx)
-	}
-	if _, ok := mode.BuiltInRules.(*ShallowCopyRuleSet); ok {
-		return ctx.appendItem(item)
-	}
-	switch t := item.(type) {
-	case *goxpath.XPathArray:
-		var members goxpath.Sequence
-		for _, member := range t.Members {
-			members = append(members, member...)
-		}
-		return ctx.applyTemplates(mode, members, values)
-	case *goxpath.XPathMap, *goxpath.XPathFunction:
-		return nil
-	}
-	ctx.appendText(goxpath.ItemStringvalue(item))
-	return nil
-}
-
 // checkCallParams checks the ordinary parameters of the xsl:call-template
 // instructions in the stylesheet modules. A call must pass all required
 // parameters (XTSE0690) and, unless in backwards compatible mode, only

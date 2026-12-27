@@ -674,6 +674,15 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 		if ok, reason := outcome.check(tc.Result); !ok {
 			return surveyResult{Status: "FAIL", Error: reason}
 		}
+		if code := tc.Result.errorCode(); code != "" && !strings.Contains(err.Error(), code) {
+			// Any error counts, but a wrong one can hide a missing feature, such
+			// as xsl:use-package.
+			status := "PASS"
+			if len(tc.Test.Packages) > 0 {
+				status = "FAIL"
+			}
+			return surveyResult{Status: status, Error: "expected " + code + ", got " + err.Error()}
+		}
 		return surveyResult{Status: "PASS"}
 	}
 
@@ -690,8 +699,8 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 	sourceDoc.DocumentURI = w3cSourceURI(tc, envMap, baseDir)
 
 	var xsltPath string
-	if len(tc.Test.Stylesheets) > 0 {
-		xsltPath = filepath.Join(baseDir, tc.Test.Stylesheets[0].File)
+	if file := tc.Test.mainModule(); file != "" {
+		xsltPath = filepath.Join(baseDir, file)
 	} else if tc.Environment.Ref != "" {
 		if env, ok := envMap[tc.Environment.Ref]; ok && len(env.Stylesheets) > 0 {
 			xsltPath = filepath.Join(baseDir, env.Stylesheets[0].File)
@@ -699,6 +708,9 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 	}
 	if xsltPath == "" {
 		return surveyResult{Status: "SKIP", Error: "no stylesheet"}
+	}
+	if data, err := os.ReadFile(xsltPath); len(tc.Test.Packages) > 0 && err == nil && strings.Contains(string(data), "use-package") {
+		return surveyResult{Status: "SKIP", Error: "xsl:use-package is not supported"}
 	}
 
 	// Static parameters are needed for the compilation.

@@ -20,6 +20,7 @@ type LiteralElement struct {
 	UseAttributeSets []string
 	Children         []Instruction
 	namespaces       literalNamespaces
+	noInherit        bool // xsl:inherit-namespaces="no"
 }
 
 // AVTPart represents one piece of an Attribute Value Template.
@@ -62,7 +63,7 @@ type XSLValueOf struct {
 type XSLApplyTemplates struct {
 	location
 	Select     string         // XPath expression; empty means "child::node()"
-	Mode       string         // mode name; empty means default mode
+	Mode       string         // name of the mode, "" is the unnamed mode, or currentMode
 	Sorts      []SortKey      // optional sort keys
 	WithParams []XSLWithParam // xsl:with-param children
 }
@@ -88,7 +89,8 @@ type XSLIf struct {
 // Corresponds to <xsl:copy-of select="..."/>.
 type XSLCopyOf struct {
 	location
-	Select string
+	Select       string
+	noNamespaces bool // copy-namespaces="no"
 }
 
 // XSLText writes literal text to the result tree.
@@ -130,8 +132,12 @@ type XSLVariable struct {
 // Corresponds to <xsl:copy>...</xsl:copy>.
 type XSLCopy struct {
 	location
+	Select           string
+	hasSelect        bool     // with a select attribute
 	UseAttributeSets []string // applied only when copying an element
 	Children         []Instruction
+	noNamespaces     bool // copy-namespaces="no"
+	noInherit        bool // inherit-namespaces="no"
 }
 
 // XSLAttribute creates an attribute on the current result element.
@@ -218,6 +224,7 @@ type XSLElement struct {
 	Namespace        *AVT // nil without a namespace attribute
 	UseAttributeSets []string
 	Children         []Instruction
+	noInherit        bool              // inherit-namespaces="no"
 	inScope          map[string]string // the namespaces in scope, must not be modified
 }
 

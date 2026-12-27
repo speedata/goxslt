@@ -55,8 +55,7 @@ func (ctx *TransformContext) evalSequence(children []Instruction) (goxpath.Seque
 // and functions are an error (XSLT 3.0 §5.7.1).
 func (ctx *TransformContext) appendItem(item goxpath.Item) error {
 	if n, ok := item.(goxml.XMLNode); ok {
-		ctx.appendNode(n)
-		return nil
+		return ctx.appendNode(n)
 	}
 	if list, ok := ctx.output().(*itemList); ok {
 		list.items = append(list.items, item)

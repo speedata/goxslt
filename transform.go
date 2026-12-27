@@ -1,7 +1,6 @@
 package goxslt
 
 import (
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -387,8 +386,11 @@ type TransformOptions struct {
 	InitialTemplate string                            // if set, call this named template instead of apply-templates on the document root
 
 	// InitialMode names the mode in which the initial apply-templates runs.
-	// Empty, "#default" and "#unnamed" select the default mode. A name that
-	// no template rule or xsl:mode declaration uses is error XTDE0045.
+	// A prefix refers to the namespaces of the stylesheet, Q{uri}local is also
+	// possible. Empty and "#default" select the default mode, the attribute
+	// default-mode of xsl:stylesheet or else the unnamed mode, and "#unnamed"
+	// always the unnamed mode. A name that no template rule or xsl:mode
+	// declaration uses and a private mode are error XTDE0045.
 	InitialMode string
 
 	// InitialMatchSelection is the sequence the initial apply-templates
@@ -514,6 +516,8 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 				origCtx := tc.XPath.Ctx
 				tc.enterGlobalScope()
 				tc.setCurrentGroup(nil)
+				defer func(mode *Mode, rule *Rule) { tc.CurrentMode, tc.CurrentRule = mode, rule }(tc.CurrentMode, tc.CurrentRule)
+				tc.CurrentMode, tc.CurrentRule = tc.DefaultMode, nil
 
 				// Bind positional parameters with optional type coercion.
 				for i, p := range fdef.Params {
@@ -591,15 +595,9 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		}
 	} else {
 		// Default: apply-templates to the document node.
-		mode := ss.DefaultMode
-		switch opts.InitialMode {
-		case "", "#default", "#unnamed":
-		default:
-			m, ok := ss.Modes[opts.InitialMode]
-			if !ok {
-				return nil, fmt.Errorf("XTDE0045: initial mode '%s' is not declared in the stylesheet", opts.InitialMode)
-			}
-			mode = m
+		mode, err := ss.initial(opts.InitialMode)
+		if err != nil {
+			return nil, err
 		}
 		items := opts.InitialMatchSelection
 		if items == nil {
@@ -699,12 +697,26 @@ func (tc *TransformContext) applyTemplates(mode *Mode, items goxpath.Sequence, p
 func (tc *TransformContext) applyTemplate(mode *Mode, item goxpath.Item, pos, size int, paramValues map[string]goxpath.Sequence) error {
 	var rule *Rule
 	if node, ok := item.(goxml.XMLNode); ok {
+		if mode.typed {
+			switch node.(type) {
+			case *goxml.Element, *goxml.Attribute:
+				return fmt.Errorf("XTTE3100: %s requires typed nodes, but no node has a type", mode.label())
+			}
+		}
 		var err error
 		if rule, err = mode.GetRule(node, tc.MatchCtx); err != nil {
 			return err
 		}
 	} else {
 		rule = mode.bestItemRule(func(r *Rule) bool { return tc.ruleMatchesItem(r, item) })
+		if rule != nil && mode.RecoveryPolicy == DoNotRecover {
+			other := mode.bestItemRule(func(r *Rule) bool {
+				return r.rank == rule.rank && r.Sequence != rule.Sequence && tc.ruleMatchesItem(r, item)
+			})
+			if other != nil {
+				return mode.reportAmbiguity(other, rule)
+			}
+		}
 	}
 	if rule == nil {
 		defer tc.setFocus(item, pos, size)()
@@ -823,9 +835,7 @@ func (instr *LiteralElement) Execute(ctx *TransformContext) error {
 	}
 	elt.Name = instr.Name
 	elt.Prefix = prefix
-	// The children inherit the namespaces of their parent.
-	_, hasParent := ctx.output().(*goxml.Element)
-	ss.copyNamespaces(elt, instr, !hasParent)
+	ss.copyNamespaces(elt, instr)
 	// The element carries the binding of its own prefix, so that its namespace
 	// is known without its ancestors.
 	switch {
@@ -834,7 +844,6 @@ func (instr *LiteralElement) Execute(ctx *TransformContext) error {
 	case prefix == "":
 		delete(elt.Namespaces, "")
 	}
-	inheritDefaultNamespace(ctx.output(), elt)
 	// Attributes from attribute sets come first, so that the element's own
 	// attributes override them.
 	if len(instr.UseAttributeSets) > 0 {
@@ -854,15 +863,9 @@ func (instr *LiteralElement) Execute(ctx *TransformContext) error {
 		ss.setLiteralAttribute(elt, attr, val)
 	}
 
-	ctx.output().Append(elt)
-
-	ctx.pushOutput(elt)
-	if err := ctx.executeAll(instr.Children); err != nil {
-		return err
-	}
-	ctx.popOutput()
-
-	return nil
+	return ctx.constructElement(elt, !instr.noInherit, func() error {
+		return ctx.executeAll(instr.Children)
+	})
 }
 
 func (instr *LiteralText) Execute(ctx *TransformContext) error {
@@ -922,16 +925,10 @@ func (instr *XSLValueOf) Execute(ctx *TransformContext) error {
 }
 
 func (instr *XSLApplyTemplates) Execute(ctx *TransformContext) error {
-	// Without a mode attribute the default mode applies, not the current one.
-	mode := ctx.DefaultMode
-	switch instr.Mode {
-	case "", "#default", "#unnamed":
-	case "#current":
-		mode = ctx.CurrentMode
-	default:
-		if m, ok := ctx.Modes[instr.Mode]; ok {
-			mode = m
-		} else {
+	mode := ctx.CurrentMode
+	if instr.Mode != currentMode {
+		var ok bool
+		if mode, ok = ctx.Modes[instr.Mode]; !ok {
 			// A mode no template names: only mode="#all" templates and
 			// the built-in rules apply.
 			mode = ctx.Stylesheet.UndeclaredMode
@@ -972,14 +969,14 @@ func (instr *XSLApplyTemplates) Execute(ctx *TransformContext) error {
 
 func (instr *XSLNextMatch) Execute(ctx *TransformContext) error {
 	if ctx.CurrentRule == nil || ctx.CurrentMode == nil {
-		return nil
+		return fmt.Errorf("XTDE0560: xsl:next-match: there is no current template rule")
 	}
 	return ctx.applyRule(ctx.bestRule(comesAfter(ctx.CurrentRule)), instr.WithParams)
 }
 
 func (instr *XSLApplyImports) Execute(ctx *TransformContext) error {
 	if ctx.CurrentRule == nil || ctx.CurrentMode == nil {
-		return nil
+		return fmt.Errorf("XTDE0560: xsl:apply-imports: there is no current template rule")
 	}
 	return ctx.applyRule(ctx.bestRule(importedBy(ctx.CurrentRule)), instr.WithParams)
 }
@@ -1026,6 +1023,7 @@ func (instr *XSLForEach) Execute(ctx *TransformContext) error {
 		}
 	}
 
+	defer ctx.clearRule()()
 	prevSize := ctx.XPath.Ctx.Size()
 	prevPos := ctx.XPath.Ctx.Pos
 	seqLen := len(result)
@@ -1090,6 +1088,7 @@ func (instr *XSLIterate) Execute(ctx *TransformContext) error {
 		paramTypes[p.Name] = p.As
 	}
 
+	defer ctx.clearRule()()
 	prevSize := origCtx.Size()
 	prevPos := origCtx.Pos
 
@@ -1278,22 +1277,6 @@ func (instr *XSLVariable) value(ctx *TransformContext) (goxpath.Sequence, error)
 	return val, nil
 }
 
-func (instr *XSLCopyOf) Execute(ctx *TransformContext) error {
-	result, err := ctx.evalXPath(instr.Select)
-	if err != nil {
-		return fmt.Errorf("xsl:copy-of select='%s': %w", instr.Select, err)
-	}
-	for _, item := range result {
-		if n, ok := item.(goxml.XMLNode); ok {
-			item = copyNode(n)
-		}
-		if err := ctx.appendItem(item); err != nil {
-			return fmt.Errorf("xsl:copy-of select='%s': %w", instr.Select, err)
-		}
-	}
-	return nil
-}
-
 func (instr *XSLSequence) Execute(ctx *TransformContext) error {
 	result, err := ctx.evalXPath(instr.Select)
 	if err != nil {
@@ -1315,24 +1298,17 @@ func (instr *XSLElement) Execute(ctx *TransformContext) error {
 	if uri != "" {
 		elt.Namespaces[elt.Prefix] = uri
 	}
-	inheritDefaultNamespace(ctx.output(), elt)
 
 	// The prefix of this element is not a namespace node, see declareNamespace.
 	defer func(prev *goxml.Element) { ctx.freePrefix = prev }(ctx.freePrefix)
 	ctx.freePrefix = elt
 
-	ctx.output().Append(elt)
-
-	ctx.pushOutput(elt)
-	if err := ctx.applyAttributeSets(instr.UseAttributeSets); err != nil {
-		return err
-	}
-	if err := ctx.executeAll(instr.Children); err != nil {
-		return err
-	}
-	ctx.popOutput()
-
-	return nil
+	return ctx.constructElement(elt, !instr.noInherit, func() error {
+		if err := ctx.applyAttributeSets(instr.UseAttributeSets); err != nil {
+			return err
+		}
+		return ctx.executeAll(instr.Children)
+	})
 }
 
 // lexicalQName is a QName with the prefix that it has in the stylesheet.
@@ -1393,7 +1369,7 @@ func (instr *XSLComment) Execute(ctx *TransformContext) error {
 		text = joinSimpleContent(result, " ")
 	} else if len(instr.Children) > 0 {
 		var err error
-		if text, err = ctx.evalSimpleContent(instr.Children, ""); err != nil {
+		if text, err = ctx.evalSimpleContent(instr.Children, " "); err != nil {
 			return err
 		}
 	}
@@ -1416,7 +1392,7 @@ func (instr *XSLProcessingInstruction) Execute(ctx *TransformContext) error {
 		text = joinSimpleContent(result, " ")
 	} else if len(instr.Children) > 0 {
 		var err error
-		if text, err = ctx.evalSimpleContent(instr.Children, ""); err != nil {
+		if text, err = ctx.evalSimpleContent(instr.Children, " "); err != nil {
 			return err
 		}
 	}
@@ -1561,6 +1537,7 @@ func (instr *XSLAnalyzeString) Execute(ctx *TransformContext) error {
 	// 4. Find all matches with subgroup positions.
 	matches := re.FindAllStringSubmatchIndex(input, -1)
 
+	defer ctx.clearRule()()
 	// Save/restore Store for regex-groups.
 	if ctx.XPath.Ctx.Store == nil {
 		ctx.XPath.Ctx.Store = make(map[any]any)
@@ -1877,22 +1854,12 @@ func (instr *XSLNamespace) Execute(ctx *TransformContext) error {
 		uri = result.Stringvalue()
 	} else if len(instr.Children) > 0 {
 		var err error
-		if uri, err = ctx.evalSimpleContent(instr.Children, ""); err != nil {
+		if uri, err = ctx.evalSimpleContent(instr.Children, " "); err != nil {
 			return err
 		}
 	}
 
-	// Add namespace to current output element, or create a namespace node
-	// if the output target is not an element (e.g. inside xsl:variable body).
-	if elt, ok := ctx.output().(*goxml.Element); ok {
-		return ctx.declareNamespace(elt, prefix, uri)
-	}
-	ctx.output().Append(goxml.NamespaceNode{
-		ID:     goxml.NewID(),
-		Prefix: prefix,
-		URI:    uri,
-	})
-	return nil
+	return ctx.appendNode(goxml.NamespaceNode{Prefix: prefix, URI: uri})
 }
 
 // --------------------------------------------------------------------------
@@ -1918,57 +1885,6 @@ func (tc *TransformContext) evalAVT(avt AVT) (string, error) {
 		}
 	}
 	return sb.String(), nil
-}
-
-// --------------------------------------------------------------------------
-// XSLCopy — shallow copy
-// --------------------------------------------------------------------------
-
-func (instr *XSLCopy) Execute(ctx *TransformContext) error {
-	if ctx.CurrentItem != nil {
-		return ctx.appendItem(ctx.CurrentItem)
-	}
-	if ctx.CurrentNode == nil {
-		return nil
-	}
-	switch n := ctx.CurrentNode.(type) {
-	case *goxml.Element:
-		elt := goxml.NewElement()
-		elt.Name = n.Name
-		elt.Prefix = n.Prefix
-		maps.Copy(elt.Namespaces, n.Namespaces)
-		inheritDefaultNamespace(ctx.output(), elt)
-		ctx.output().Append(elt)
-		ctx.pushOutput(elt)
-		if err := ctx.applyAttributeSets(instr.UseAttributeSets); err != nil {
-			return err
-		}
-		if err := ctx.executeAll(instr.Children); err != nil {
-			return err
-		}
-		ctx.popOutput()
-	case *goxml.Attribute:
-		switch out := ctx.output().(type) {
-		case *goxml.Element:
-			out.SetAttribute(xml.Attr{
-				Name:  xml.Name{Local: n.Name, Space: n.Namespace},
-				Value: n.Value,
-			})
-		case *itemList:
-			out.Append(copyNode(n))
-		}
-	case goxml.CharData:
-		ctx.output().Append(goxml.CharData{Contents: n.Contents})
-	case goxml.Comment:
-		ctx.output().Append(goxml.Comment{Contents: n.Contents})
-	case goxml.ProcInst:
-		ctx.output().Append(goxml.ProcInst{Target: n.Target, Inst: n.Inst})
-	case *goxml.XMLDocument:
-		return ctx.constructDocument(func() error {
-			return ctx.executeAll(instr.Children)
-		})
-	}
-	return nil
 }
 
 // --------------------------------------------------------------------------
@@ -2006,40 +1922,11 @@ func (instr *XSLAttribute) Execute(ctx *TransformContext) error {
 		}
 	}
 
-	output := ctx.output()
-	switch o := output.(type) {
-	case *goxml.Element:
-		return ctx.setAttribute(o, instr, name, value)
-	case *goxml.XMLDocument:
-		// If the output is a document, try to find the last element child.
-		for i := len(o.Children()) - 1; i >= 0; i-- {
-			if elt, ok := o.Children()[i].(*goxml.Element); ok {
-				return ctx.setAttribute(elt, instr, name, value)
-			}
-		}
-		return ctx.appendStandaloneAttribute(instr, name, value)
-	case *itemList:
-		return ctx.appendStandaloneAttribute(instr, name, value)
-	default:
-		return fmt.Errorf("xsl:attribute '%s': output is not an element (%T)", name, output)
-	}
-}
-
-// setAttribute sets the attribute that instr creates on elt. If the attribute
-// has a namespace, elt gets a declaration for the prefix (XSLT 3.0 §11.3).
-func (ctx *TransformContext) setAttribute(elt *goxml.Element, instr *XSLAttribute, name, value string) error {
 	attr, err := ctx.newAttribute(instr, name, value)
 	if err != nil {
 		return err
 	}
-	if attr.Namespace == "" {
-		elt.SetAttribute(xml.Attr{Name: xml.Name{Local: attr.Name}, Value: value})
-		return nil
-	}
-	attr.Prefix = declareAttributePrefix(elt, attr.Prefix, attr.Namespace)
-	// SetAttribute would make the prefix a part of the name.
-	elt.Append(attr)
-	return nil
+	return ctx.appendNode(attr)
 }
 
 // newAttribute returns the attribute that instr creates. The namespace is the
@@ -2109,16 +1996,6 @@ func declareAttributePrefix(elt *goxml.Element, prefix, uri string) string {
 	}
 	elt.Namespaces[candidate] = uri
 	return candidate
-}
-
-// appendStandaloneAttribute appends an attribute node without a parent.
-func (ctx *TransformContext) appendStandaloneAttribute(instr *XSLAttribute, name, value string) error {
-	attr, err := ctx.newAttribute(instr, name, value)
-	if err != nil {
-		return err
-	}
-	ctx.output().Append(attr)
-	return nil
 }
 
 // --------------------------------------------------------------------------
@@ -2599,86 +2476,6 @@ func sequenceToNodes(seq goxpath.Sequence) []goxml.XMLNode {
 	return nodes
 }
 
-// --------------------------------------------------------------------------
-// TextOnlyCopyRuleSet — default built-in rules
-// --------------------------------------------------------------------------
-
-type TextOnlyCopyRuleSet struct{}
-
-func (b *TextOnlyCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) error {
-	switch n := node.(type) {
-	case *goxml.XMLDocument:
-		return ctx.ApplyTemplatesWithParams(ctx.CurrentMode, n.Children(), ctx.builtInParams)
-	case *goxml.Element:
-		return ctx.ApplyTemplatesWithParams(ctx.CurrentMode, n.Children(), ctx.builtInParams)
-	case goxml.CharData:
-		ctx.output().Append(goxml.CharData{Contents: n.Contents})
-	case *goxml.Attribute:
-		ctx.output().Append(goxml.CharData{Contents: n.Value})
-	case goxml.Comment, goxml.ProcInst, goxml.NamespaceNode:
-		// do nothing
-	}
-	return nil
-}
-
-// --------------------------------------------------------------------------
-// ShallowCopyRuleSet — built-in rules for on-no-match="shallow-copy"
-// --------------------------------------------------------------------------
-
-type ShallowCopyRuleSet struct{}
-
-func (b *ShallowCopyRuleSet) Process(node goxml.XMLNode, ctx *TransformContext) error {
-	switch n := node.(type) {
-	case *goxml.XMLDocument:
-		return ctx.constructDocument(func() error {
-			return ctx.ApplyTemplatesWithParams(ctx.CurrentMode, n.Children(), ctx.builtInParams)
-		})
-	case *goxml.Element:
-		elt := goxml.NewElement()
-		elt.Name = n.Name
-		elt.Prefix = n.Prefix
-		maps.Copy(elt.Namespaces, n.Namespaces)
-		ctx.output().Append(elt)
-		ctx.pushOutput(elt)
-		// Apply templates to attributes and children.
-		attrs := n.Attributes()
-		children := n.Children()
-		nodes := make([]goxml.XMLNode, 0, len(attrs)+len(children))
-		for _, a := range attrs {
-			nodes = append(nodes, a)
-		}
-		nodes = append(nodes, children...)
-		err := ctx.ApplyTemplatesWithParams(ctx.CurrentMode, nodes, ctx.builtInParams)
-		ctx.popOutput()
-		return err
-	case goxml.CharData:
-		ctx.output().Append(goxml.CharData{Contents: n.Contents})
-	case *goxml.Attribute:
-		switch out := ctx.output().(type) {
-		case *goxml.Element:
-			out.SetAttribute(xml.Attr{
-				Name:  xml.Name{Local: n.Name, Space: n.Namespace},
-				Value: n.Value,
-			})
-		case *itemList:
-			out.Append(copyNode(n))
-		}
-	case goxml.Comment:
-		ctx.output().Append(goxml.Comment{Contents: n.Contents})
-	case goxml.ProcInst:
-		ctx.output().Append(goxml.ProcInst{Target: n.Target, Inst: n.Inst})
-	case goxml.NamespaceNode:
-		// Shallow-copy a namespace node: add the namespace declaration to the output element.
-		if elt, ok := ctx.output().(*goxml.Element); ok {
-			if elt.Namespaces == nil {
-				elt.Namespaces = make(map[string]string)
-			}
-			elt.Namespaces[n.Prefix] = n.URI
-		}
-	}
-	return nil
-}
-
 // loadDocument loads an external XML document by URI, resolving relative paths
 // against the stylesheet's base path. document(”) returns the stylesheet itself.
 // Documents are cached so that repeated calls return the same instance.
@@ -2982,7 +2779,7 @@ func serializeElement(sb *strings.Builder, elt *goxml.Element, depth int, indent
 	for _, child := range children {
 		if !compact {
 			if cd, ok := child.(goxml.CharData); ok {
-				if strings.TrimSpace(cd.Contents) == "" {
+				if isXMLSpace(cd.Contents) {
 					continue // skip whitespace-only text between elements
 				}
 			}

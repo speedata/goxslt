@@ -123,6 +123,7 @@ func (instr *XSLForEachGroup) Execute(ctx *TransformContext) error {
 		groups = sorted
 	}
 
+	defer ctx.clearRule()()
 	for i, g := range groups {
 		if err := instr.executeGroup(ctx, g, i+1, len(groups)); err != nil {
 			return err

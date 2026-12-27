@@ -828,6 +828,7 @@ type w3cEnvRef struct {
 
 type w3cTest struct {
 	Stylesheets     []w3cStylesheet  `xml:"http://www.w3.org/2012/10/xslt-test-catalog stylesheet"`
+	Packages        []w3cStylesheet  `xml:"http://www.w3.org/2012/10/xslt-test-catalog package"`
 	Params          []w3cParam       `xml:"http://www.w3.org/2012/10/xslt-test-catalog param"`
 	InitialTemplate *w3cInitTemplate `xml:"http://www.w3.org/2012/10/xslt-test-catalog initial-template"`
 	InitialMode     *w3cInitMode     `xml:"http://www.w3.org/2012/10/xslt-test-catalog initial-mode"`
@@ -879,6 +880,23 @@ type w3cParam struct {
 
 type w3cStylesheet struct {
 	File string `xml:"file,attr"`
+	Role string `xml:"role,attr"`
+}
+
+// mainModule returns the file name of the main module, or "": the principal
+// package or else the principal or only stylesheet module.
+func (test *w3cTest) mainModule() string {
+	for _, modules := range [][]w3cStylesheet{test.Packages, test.Stylesheets} {
+		for _, m := range modules {
+			if m.Role == "principal" {
+				return m.File
+			}
+		}
+	}
+	if len(test.Stylesheets) > 0 {
+		return test.Stylesheets[0].File
+	}
+	return ""
 }
 
 // w3cAssertion is the result element of a test case or an assertion in it.

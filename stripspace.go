@@ -190,5 +190,10 @@ func isWhitespaceText(n goxml.XMLNode) bool {
 	default:
 		return false
 	}
-	return strings.Trim(contents, " \t\r\n") == ""
+	return isXMLSpace(contents)
+}
+
+// isXMLSpace reports whether s consists only of the XML whitespace characters.
+func isXMLSpace(s string) bool {
+	return strings.Trim(s, " \t\r\n") == ""
 }

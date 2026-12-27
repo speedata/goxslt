@@ -62,7 +62,7 @@ func isSignificant(n goxml.XMLNode) bool {
 	case *goxml.Element:
 		return true
 	case goxml.CharData:
-		return strings.TrimSpace(t.Contents) != ""
+		return !isXMLSpace(t.Contents)
 	}
 	return false
 }
@@ -120,17 +120,11 @@ func (ss *Stylesheet) isAliasTarget(uri string) bool {
 type literalNamespaces struct {
 	inScope map[string]string // all namespaces in scope, also the excluded ones
 	copied  map[string]string // the ones to copy
-	// own has those of copied that the surrounding literal result element does
-	// not have. The others are in scope in the result anyway.
-	own map[string]string
 }
 
 // newLiteralNamespaces returns the namespaces of the literal result element elt.
 func newLiteralNamespaces(elt *goxml.Element) literalNamespaces {
 	excluded := map[string]bool{xslNS: true, xmlNS: true, "": true}
-	// outer is the surrounding literal result element or else the root.
-	var outer *goxml.Element
-	outerIsLiteral := false
 	for e := elt; e != nil; {
 		isXSL := e.Namespaces[e.Prefix] == xslNS
 		for _, a := range e.Attributes() {
@@ -150,34 +144,21 @@ func newLiteralNamespaces(elt *goxml.Element) literalNamespaces {
 				}
 			}
 		}
-		if e != elt && !outerIsLiteral {
-			outer, outerIsLiteral = e, !isXSL
-		}
 		e, _ = e.Parent.(*goxml.Element)
 	}
 	ns := literalNamespaces{inScope: elt.Namespaces, copied: make(map[string]string)}
 	for prefix, uri := range elt.Namespaces {
-		if excluded[uri] {
-			continue
-		}
-		ns.copied[prefix] = uri
-		if outer != nil && outer.Namespaces[prefix] != uri {
-			if ns.own == nil {
-				ns.own = make(map[string]string)
-			}
-			ns.own[prefix] = uri
+		if !excluded[uri] {
+			ns.copied[prefix] = uri
 		}
 	}
 	return ns
 }
 
 // copyNamespaces copies the namespaces of the literal result element instr to
-// elt, all of them or only those that are not in scope anyway.
-func (ss *Stylesheet) copyNamespaces(elt *goxml.Element, instr *LiteralElement, all bool) {
-	namespaces := instr.namespaces.own
-	if all {
-		namespaces = instr.namespaces.copied
-	}
+// elt.
+func (ss *Stylesheet) copyNamespaces(elt *goxml.Element, instr *LiteralElement) {
+	namespaces := instr.namespaces.copied
 	if ss.namespaceAliases == nil {
 		maps.Copy(elt.Namespaces, namespaces)
 		return
@@ -187,35 +168,13 @@ func (ss *Stylesheet) copyNamespaces(elt *goxml.Element, instr *LiteralElement, 
 			elt.Namespaces[prefix] = uri
 		}
 	}
-	if !all {
-		return
-	}
-	// Target namespaces are copied even if they are excluded.
+	// Target namespaces are copied even if they are excluded, but not if they are
+	// also literal ones, as in Saxon.
 	for prefix, uri := range instr.namespaces.inScope {
-		if uri != "" && uri != xmlNS && ss.isAliasTarget(uri) {
+		_, isLiteral := ss.namespaceAliases[uri]
+		if uri != "" && uri != xmlNS && !isLiteral && ss.isAliasTarget(uri) {
 			elt.Namespaces[prefix] = uri
 		}
-	}
-}
-
-// inheritDefaultNamespace makes sure that the names of elt and its descendants
-// do not change when elt becomes a child of out, which may have a default
-// namespace: an element without prefix and namespace undeclares it, any other
-// element passes it on to its children.
-func inheritDefaultNamespace(out goxml.Appender, elt *goxml.Element) {
-	parent, ok := out.(*goxml.Element)
-	if !ok || parent.Namespaces[""] == "" {
-		return
-	}
-	if elt.Namespaces == nil {
-		elt.Namespaces = make(map[string]string)
-	}
-	switch uri, declared := elt.Namespaces[""]; {
-	case uri != "":
-	case elt.Prefix == "":
-		elt.Namespaces[""] = ""
-	case !declared:
-		elt.Namespaces[""] = parent.Namespaces[""]
 	}
 }
 
@@ -257,7 +216,7 @@ func (ctx *TransformContext) declareNamespace(elt *goxml.Element, prefix, uri st
 // setLiteralAttribute sets an attribute of a literal result element. Its
 // namespace may have an alias.
 func (ss *Stylesheet) setLiteralAttribute(elt *goxml.Element, attr *LiteralAttribute, value string) {
-	if ss.namespaceAliases == nil || attr.Namespace == "" {
+	if attr.Namespace == "" {
 		elt.SetAttribute(xml.Attr{Name: xml.Name{Local: attr.Name, Space: attr.Namespace}, Value: value})
 		return
 	}

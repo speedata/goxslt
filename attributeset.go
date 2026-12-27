@@ -83,7 +83,7 @@ func (cc *compileContext) compileAttributeSet(elt *goxml.Element) error {
 	for _, child := range elt.Children() {
 		switch n := child.(type) {
 		case goxml.CharData:
-			if strings.TrimSpace(n.Contents) != "" {
+			if !isXMLSpace(n.Contents) {
 				return fmt.Errorf("XTSE0010: xsl:attribute-set '%s' must not contain text (line %d)", name, elt.Line)
 			}
 		case *goxml.Element:

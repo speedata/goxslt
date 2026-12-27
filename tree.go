@@ -1,15 +1,11 @@
 package goxslt
 
-import (
-	"maps"
-
-	"github.com/speedata/goxml"
-)
+import "github.com/speedata/goxml"
 
 // Construction of trees. The nodes that instructions create have no ID while
 // their tree is under construction. When the tree is complete, or when a
 // temporary fragment is about to become a sequence, finishTree gives them IDs
-// in document order: XPath needs these for "is", "<<", union and the sorting
+// in document order and the inherited namespaces. XPath needs the IDs for "is", "<<", union and the sorting
 // of path results. So a node without an ID is new and may be moved, and a node
 // with an ID is part of a finished tree and must not be changed.
 
@@ -19,6 +15,17 @@ func finishTree(doc *goxml.XMLDocument) {
 		doc.ID = goxml.NewID()
 	}
 	finishNodes(doc.Children())
+}
+
+// finishElement gives the content of a new element IDs and the namespaces that
+// it inherits.
+func finishElement(elt *goxml.Element) {
+	for _, child := range elt.Children() {
+		if c, ok := child.(*goxml.Element); ok && c.ID == 0 {
+			inheritNamespaces(c, elt)
+		}
+	}
+	finishNodes(elt.Children())
 }
 
 func finishNodes(nodes []goxml.XMLNode) {
@@ -38,7 +45,7 @@ func finishNode(n goxml.XMLNode) goxml.XMLNode {
 		finishTree(t)
 	case *goxml.Element:
 		t.ID = goxml.NewID()
-		finishNodes(t.Children())
+		finishElement(t)
 	case *goxml.Attribute:
 		t.ID = goxml.NewID()
 	case goxml.CharData:
@@ -50,90 +57,59 @@ func finishNode(n goxml.XMLNode) goxml.XMLNode {
 	case goxml.ProcInst:
 		t.ID = goxml.NewID()
 		return t
-	}
-	return n
-}
-
-// copyNode returns a deep copy of n. The copy is new: it has no parent and no
-// ID.
-func copyNode(n goxml.XMLNode) goxml.XMLNode {
-	switch t := n.(type) {
-	case *goxml.XMLDocument:
-		// The copy has the base URI of the original, but no document URI.
-		doc := &goxml.XMLDocument{BaseURI: t.BaseURI}
-		if doc.BaseURI == "" {
-			doc.BaseURI = t.DocumentURI
-		}
-		for _, child := range t.Children() {
-			doc.Append(copyNode(child))
-		}
-		return doc
-	case *goxml.Element:
-		elt := goxml.NewElement()
-		elt.Name = t.Name
-		elt.Prefix = t.Prefix
-		elt.Line = t.Line
-		elt.Pos = t.Pos
-		maps.Copy(elt.Namespaces, t.Namespaces)
-		for _, attr := range t.Attributes() {
-			elt.Append(attr)
-		}
-		for _, child := range t.Children() {
-			elt.Append(copyNode(child))
-		}
-		return elt
-	case *goxml.Attribute:
-		attr := *t
-		attr.ID = 0
-		attr.Parent = nil
-		return &attr
-	case goxml.CharData:
-		t.ID = 0
-		t.Parent = nil
-		return t
-	case goxml.Comment:
-		t.ID = 0
-		t.Parent = nil
-		return t
-	case goxml.ProcInst:
-		t.ID = 0
-		t.Parent = nil
+	case goxml.NamespaceNode:
+		t.ID = goxml.NewID()
 		return t
 	}
 	return n
 }
 
 // appendNode appends a node to the current output. In the content of a node,
-// a document node is replaced by its children, and nodes of finished trees
-// are copied (XSLT 3.0 §5.7.1). In a sequence of items, the node keeps its identity and its parent.
-func (ctx *TransformContext) appendNode(n goxml.XMLNode) {
+// a document node is replaced by its children, nodes of finished trees are
+// copied, zero-length text nodes are dropped, and attributes and namespace nodes
+// must come before the children (XSLT 3.0 §5.7.1). In a sequence of items, the
+// node keeps its identity and its parent.
+func (ctx *TransformContext) appendNode(n goxml.XMLNode) error {
 	out := ctx.output()
 	if !ctx.isNodeContent(out) {
 		out.Append(n)
-		return
+		return nil
 	}
-	if doc, ok := n.(*goxml.XMLDocument); ok {
-		for _, child := range doc.Children() {
-			ctx.appendNode(child)
+	switch t := n.(type) {
+	case *goxml.XMLDocument:
+		// Even an empty document node separates atomic values.
+		delete(ctx.lastAtomic, out)
+		for _, child := range t.Children() {
+			if err := ctx.appendNode(child); err != nil {
+				return err
+			}
 		}
-		return
+		return nil
+	case *goxml.Attribute:
+		if err := ctx.checkContentStart("the attribute " + t.Name); err != nil {
+			return err
+		}
+		appendAttribute(out.(*goxml.Element), t)
+		return nil
+	case goxml.NamespaceNode:
+		if err := ctx.checkContentStart("a namespace node"); err != nil {
+			return err
+		}
+		return ctx.declareNamespace(out.(*goxml.Element), t.Prefix, t.URI)
+	case goxml.CharData:
+		ctx.appendText(t.Contents)
+		return nil
 	}
 	if n.GetID() != 0 {
 		n = copyNode(n)
 	}
-	if elt, ok := n.(*goxml.Element); ok && elt.Prefix == "" {
-		inheritDefaultNamespace(out, elt)
-	}
 	out.Append(n)
+	return nil
 }
 
-// constructDocument runs body to construct the content of a document node. In
-// the content of another node, the children of the document node would replace
-// it, so body writes to the current output directly.
+// constructDocument appends a document node, whose content body writes, to the
+// current output. In the content of another node, its children replace it.
 func (ctx *TransformContext) constructDocument(body func() error) error {
-	if ctx.isNodeContent(ctx.output()) {
-		return body()
-	}
 	doc := &goxml.XMLDocument{BaseURI: ctx.baseURI()}
 	ctx.pushOutput(doc)
 	err := body()
@@ -141,8 +117,7 @@ func (ctx *TransformContext) constructDocument(body func() error) error {
 	if err != nil {
 		return err
 	}
-	ctx.appendNode(doc)
-	return nil
+	return ctx.appendNode(doc)
 }
 
 // Execute implements xsl:document.

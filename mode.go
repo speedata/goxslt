@@ -156,15 +156,6 @@ type ruleChain struct {
 	head *Rule
 }
 
-// --------------------------------------------------------------------------
-// BuiltInRuleSet
-// --------------------------------------------------------------------------
-
-// BuiltInRuleSet defines the fallback behavior when no user template matches.
-type BuiltInRuleSet interface {
-	Process(node goxml.XMLNode, ctx *TransformContext) error
-}
-
 // RecoveryPolicy controls how ambiguous template matches are handled.
 type RecoveryPolicy int
 
@@ -201,6 +192,8 @@ type Mode struct {
 
 	BuiltInRules   BuiltInRuleSet
 	RecoveryPolicy RecoveryPolicy
+	typed          bool // the nodes must have a type (typed="yes")
+	private        bool // visibility="private"
 	rankComputed   bool
 }
 
@@ -220,6 +213,14 @@ func NewMode(name string, builtIn BuiltInRuleSet) *Mode {
 		BuiltInRules:          builtIn,
 		RecoveryPolicy:        RecoverSilently,
 	}
+}
+
+// label returns the name of the mode for messages.
+func (m *Mode) label() string {
+	if m.Name == "" {
+		return "the unnamed mode"
+	}
+	return "the mode " + m.Name
 }
 
 // AddRule registers a new template rule in this mode.
@@ -519,7 +520,10 @@ func (m *Mode) bestOf(accept func(*Rule) bool, chains ...*ruleChain) *Rule {
 func (m *Mode) reportAmbiguity(rule1, rule2 *Rule) error {
 	switch m.RecoveryPolicy {
 	case DoNotRecover:
-		return fmt.Errorf("XTDE0540: ambiguous template match (rules at sequence %d and %d)", rule1.Sequence, rule2.Sequence)
+		if rule1.Sequence > rule2.Sequence {
+			rule1, rule2 = rule2, rule1
+		}
+		return fmt.Errorf("XTDE0540: two template rules of %s match the same item: %s in line %d and %s in line %d", m.label(), rule1.Template.label, rule1.Template.line, rule2.Template.label, rule2.Template.line)
 	case RecoverWithWarning:
 		// TODO: log warning
 	}

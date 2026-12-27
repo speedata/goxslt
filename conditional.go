@@ -242,10 +242,6 @@ func (ctx *TransformContext) transferItem(item goxpath.Item) error {
 	case goxml.CharData:
 		ctx.appendText(t.Contents)
 		return nil
-	case goxml.NamespaceNode:
-		if elt, ok := ctx.output().(*goxml.Element); ok {
-			return ctx.declareNamespace(elt, t.Prefix, t.URI)
-		}
 	}
 	return ctx.appendItem(item)
 }

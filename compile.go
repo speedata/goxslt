@@ -72,8 +72,9 @@ type compileContext struct {
 	modules      []*goxml.Element           // root elements of the modules, for checkCallParams
 	importsFrom  int                        // lowest precedence that a module imported by the current one can have
 
-	decimalFormats   map[string]*decimalFormatDecl  // xsl:decimal-format declarations by key, see decimalFormatKey
-	namespaceAliases map[string]*namespaceAliasDecl // xsl:namespace-alias declarations by literal namespace URI
+	decimalFormats   map[string]*decimalFormatDecl     // xsl:decimal-format declarations by key, see decimalFormatKey
+	namespaceAliases map[string]*namespaceAliasDecl    // xsl:namespace-alias declarations by literal namespace URI
+	modeSettings     map[string]map[string]modeSetting // attributes of the xsl:mode declarations by the name of the mode
 }
 
 // CompileOptions configures the compilation of a stylesheet.
@@ -140,6 +141,10 @@ func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*
 		return nil, err
 	}
 
+	mainRoot, _ := prepared.Root()
+	if err := cc.finishModes(mainRoot); err != nil {
+		return nil, err
+	}
 	ss.UndeclaredMode = NewMode("", &TextOnlyCopyRuleSet{})
 	cc.addAllModeRules(ss.UndeclaredMode)
 	if err := cc.finishAttributeSets(); err != nil {
@@ -434,31 +439,8 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 				scope:               declarationScope(elt),
 			})
 		case "mode":
-			name := attrValue(elt, "name")
-			onNoMatch := attrValue(elt, "on-no-match")
-			// Validate warning-on-no-match attribute (XTSE0020).
-			if _, err := booleanAttr(elt, "xsl:mode", "warning-on-no-match", true); err != nil {
+			if err := cc.compileMode(elt); err != nil {
 				return err
-			}
-			// Determine built-in rule set.
-			var builtIn BuiltInRuleSet
-			switch onNoMatch {
-			case "shallow-copy":
-				builtIn = &ShallowCopyRuleSet{}
-			default:
-				builtIn = &TextOnlyCopyRuleSet{}
-			}
-			// Get or create the mode.
-			if name == "" || name == "#default" || name == "#unnamed" {
-				cc.ss.DefaultMode.BuiltInRules = builtIn
-			} else {
-				if m, ok := cc.ss.Modes[name]; ok {
-					m.BuiltInRules = builtIn
-				} else {
-					m := NewMode(name, builtIn)
-					cc.ss.Modes[name] = m
-					cc.addAllModeRules(m)
-				}
 			}
 		}
 	}
@@ -517,8 +499,9 @@ type FunctionDef struct {
 
 // Stylesheet holds the compiled XSLT stylesheet.
 type Stylesheet struct {
-	DefaultMode      *Mode
-	Modes            map[string]*Mode
+	DefaultMode      *Mode                        // the unnamed mode
+	Modes            map[string]*Mode             // by name, Q{uri}local in a namespace
+	initialMode      string                       // default mode of the main module
 	UndeclaredMode   *Mode                        // templates with mode="#all", for modes no template or xsl:mode names
 	Output           OutputProperties             // the unnamed output definition
 	outputs          map[string]*outputDefinition // by expanded name, "" is the unnamed one
@@ -573,7 +556,6 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 	if strings.HasPrefix(nameAttr, "xsl:") && nameAttr != "xsl:initial-template" {
 		return fmt.Errorf("XTSE0080: the name of xsl:template name='%s' is in the XSLT namespace (line %d)", nameAttr, elt.Line)
 	}
-	modeAttr := attrValue(elt, "mode")
 
 	if matchAttr == "" && nameAttr == "" {
 		return fmt.Errorf("XSLT: xsl:template has neither match nor name attribute (line %d)", elt.Line)
@@ -623,36 +605,20 @@ func (cc *compileContext) compileTemplate(elt *goxml.Element) error {
 		}
 		rule := allModeRule{pattern, body, cc.precedence, priority, p != "", cc.seq}
 
-		// Multi-mode: mode="a b #default" registers the template in all listed modes.
-		modeNames := []string{""}
-		if modeAttr != "" {
-			modeNames = strings.Fields(modeAttr)
+		modes, err := templateModes(elt)
+		if err != nil {
+			return err
 		}
-
-		addToMode := func(mode *Mode) { addTemplateRule(mode, rule) }
-
-		for _, mn := range modeNames {
-			if mn == "#all" {
-				// Register in default mode and all named modes.
-				// Also remember for later so new modes get it too.
-				addToMode(cc.ss.DefaultMode)
-				for _, m := range cc.ss.Modes {
-					addToMode(m)
-				}
-				cc.allModeRules = append(cc.allModeRules, rule)
+		for _, name := range modes {
+			if name != allModes {
+				addTemplateRule(cc.mode(name), rule)
 				continue
 			}
-			if mn == "" || mn == "#default" || mn == "#unnamed" {
-				addToMode(cc.ss.DefaultMode)
-			} else {
-				mode, ok := cc.ss.Modes[mn]
-				if !ok {
-					mode = NewMode(mn, &TextOnlyCopyRuleSet{})
-					cc.ss.Modes[mn] = mode
-					cc.addAllModeRules(mode)
-				}
-				addToMode(mode)
+			for _, m := range cc.ss.Modes {
+				addTemplateRule(m, rule)
 			}
+			// Later modes get the rule when they are created.
+			cc.allModeRules = append(cc.allModeRules, rule)
 		}
 		cc.seq++
 	}
@@ -674,7 +640,7 @@ func compileChildren(parent *goxml.Element, expandText bool, namespaces ...map[s
 		case goxml.CharData:
 			text := n.Contents
 			// Skip whitespace-only text nodes between XSLT instructions.
-			if strings.TrimSpace(text) == "" {
+			if isXMLSpace(text) {
 				continue
 			}
 			lt := &LiteralText{Text: text}
@@ -719,7 +685,10 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 	switch elt.Name {
 	case "apply-templates":
 		sel := attrValue(elt, "select")
-		mode := attrValue(elt, "mode")
+		mode, err := applyMode(elt)
+		if err != nil {
+			return nil, err
+		}
 		sorts, err := extractSorts(elt, expandText, namespaces)
 		if err != nil {
 			return nil, err
@@ -831,11 +800,11 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		if sel == "" {
 			return nil, fmt.Errorf("XSLT: xsl:copy-of missing select attribute (line %d)", elt.Line)
 		}
-		// inherit-namespaces is validated but not yet honoured.
-		if _, err := booleanAttr(elt, "xsl:copy-of", "inherit-namespaces", true); err != nil {
+		noNamespaces, err := isNo(elt, "copy-namespaces")
+		if err != nil {
 			return nil, err
 		}
-		return &XSLCopyOf{Select: sel}, nil
+		return &XSLCopyOf{Select: sel, noNamespaces: noNamespaces}, nil
 
 	case "choose":
 		return compileChoose(elt, expandText, namespaces)
@@ -844,8 +813,12 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		return compileVariable(elt, expandText)
 
 	case "copy":
-		// inherit-namespaces is validated but not yet honoured.
-		if _, err := booleanAttr(elt, "xsl:copy", "inherit-namespaces", true); err != nil {
+		noNamespaces, err := isNo(elt, "copy-namespaces")
+		if err != nil {
+			return nil, err
+		}
+		noInherit, err := isNo(elt, "inherit-namespaces")
+		if err != nil {
 			return nil, err
 		}
 		children, err := compileChildren(elt, expandText, namespaces)
@@ -853,6 +826,10 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 			return nil, err
 		}
 		return &XSLCopy{
+			Select:           attrValue(elt, "select"),
+			hasSelect:        hasAttr(elt, "select"),
+			noNamespaces:     noNamespaces,
+			noInherit:        noInherit,
 			UseAttributeSets: parseAttributeSetNames(attrValue(elt, "use-attribute-sets"), elt.Namespaces),
 			Children:         children,
 		}, nil
@@ -1227,7 +1204,13 @@ func compileLiteralElement(elt *goxml.Element, expandText bool, namespaces ...ma
 		return nil, err
 	}
 
+	noInherit, err := literalNoInherit(elt)
+	if err != nil {
+		return nil, err
+	}
+
 	return &LiteralElement{
+		noInherit:        noInherit,
 		Name:             elt.Name,
 		Namespace:        elt.Namespaces[elt.Prefix],
 		Prefix:           elt.Prefix,
@@ -1259,7 +1242,7 @@ func compileTemplateBody(elt *goxml.Element, expandText bool, namespaces ...map[
 		switch n := child.(type) {
 		case goxml.CharData:
 			text := n.Contents
-			if strings.TrimSpace(text) == "" {
+			if isXMLSpace(text) {
 				continue
 			}
 			pastParams = true
@@ -2352,8 +2335,8 @@ func compileElement(elt *goxml.Element, expandText bool, namespaces map[string]s
 		}
 		nsAVT = &avt
 	}
-	// inherit-namespaces is validated but not yet honoured.
-	if _, err := booleanAttr(elt, "xsl:element", "inherit-namespaces", true); err != nil {
+	noInherit, err := isNo(elt, "inherit-namespaces")
+	if err != nil {
 		return nil, err
 	}
 	children, err := compileChildren(elt, expandText, namespaces)
@@ -2365,6 +2348,7 @@ func compileElement(elt *goxml.Element, expandText bool, namespaces map[string]s
 		Namespace:        nsAVT,
 		UseAttributeSets: parseAttributeSetNames(attrValue(elt, "use-attribute-sets"), elt.Namespaces),
 		Children:         children,
+		noInherit:        noInherit,
 		inScope:          elt.Namespaces,
 	}, nil
 }

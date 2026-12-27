@@ -48,6 +48,18 @@ func (o *w3cOutcome) setDocument(doc *goxml.XMLDocument, items goxpath.Sequence,
 	}
 }
 
+// errorCode returns the code if a is only satisfied by an error with this code,
+// otherwise "".
+func (a w3cAssertion) errorCode() string {
+	if len(a.Children) == 1 {
+		return a.Children[0].errorCode()
+	}
+	if a.XMLName.Local == "error" {
+		return a.Code
+	}
+	return ""
+}
+
 // check evaluates an assertion of the catalog. Error codes are not compared.
 func (o *w3cOutcome) check(a w3cAssertion) (bool, string) {
 	defer func(outer map[string]string) { o.namespaces = outer }(o.namespaces)
