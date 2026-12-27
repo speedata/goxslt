@@ -125,11 +125,15 @@ func decimalFormatKey(name string, elt *goxml.Element) (string, error) {
 
 func isNCName(s string) bool {
 	for i, r := range s {
-		if r != '_' && !unicode.IsLetter(r) && (i == 0 || r != '-' && r != '.' && r != '·' && !unicode.In(r, unicode.Nd, unicode.M)) {
+		if !isNCNameRune(r, i == 0) {
 			return false
 		}
 	}
 	return s != ""
+}
+
+func isNCNameRune(r rune, first bool) bool {
+	return r == '_' || unicode.IsLetter(r) || !first && (r == '-' || r == '.' || r == '·' || unicode.In(r, unicode.Nd, unicode.M))
 }
 
 // isZeroDigit reports whether r is a decimal digit with the value zero. The

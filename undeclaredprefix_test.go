@@ -37,9 +37,9 @@ func TestUndeclaredPrefixInNameTest(t *testing.T) {
 		{"match predicate", `<xsl:template match="r[a:x]"/>`, "XPST0081"},
 		{"match predicate in a path", `<xsl:template match="r[@a:*]/x"/>`, "XPST0081"},
 		{"match predicate in a union", `<xsl:template match="x | r[a:x]"/>`, "XPST0081"},
-		{"match except", `<xsl:template match="* except a:x"/>`, "XPST0081"},
-		{"match descendant axis", `<xsl:template match="r/descendant::a:x"/>`, "XPST0081"},
-		{"match key", `<xsl:key name="k" match="x" use="."/><xsl:template match="key('k', /r/a:x)"/>`, "XPST0081"},
+		{"match except", `<xsl:template match="* except a:x"/>`, "XTSE0280"},
+		{"match descendant axis", `<xsl:template match="r/descendant::a:x"/>`, "XTSE0280"},
+		{"match key", `<xsl:key name="k" match="x" use="."/><xsl:template match="key('k', 'x')/a:x"/>`, "XTSE0280"},
 		{"key", `<xsl:key name="k" match="r[a:x]" use="@i"/>`, "XPST0081"},
 		{"group pattern", root(`<xsl:for-each-group select="r/*" group-starting-with="x[a:x]"/>`), "XPST0081"},
 	} {

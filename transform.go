@@ -245,7 +245,8 @@ type TransformContext struct {
 	secondaryItems     map[string]goxpath.Sequence       // href → items, see TransformResult
 	temporary          int                               // > 0 in temporary output state (XSLT 3.0 §25.2)
 	secondaryOutputs   map[string]OutputProperties       // href → output properties
-	keyIndexCache      map[string]*keyIndex              // keyName → built index (lazy)
+	keyIndexCache      map[string]*keyIndex              // keyName → built index of the source document (lazy)
+	otherKeyIndexes    map[string]rootKeyIndex           // keyName → index of the last other tree
 	documentCache      map[string]*goxml.XMLDocument     // absolute path → loaded document (for document())
 	recursionDepth     int                               // current template recursion depth
 	buildingKeyIndex   map[string]bool                   // guards against recursive key index building
@@ -455,9 +456,9 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	}
 
 	// Set up XPath evaluation for match patterns such as id().
-	matchCtx.XPathEvalSequence = func(expr string, node goxml.XMLNode) ([]any, error) {
+	matchCtx.XPathEvalSequence = func(expr string, node, current goxml.XMLNode) ([]any, error) {
 		tc.XPath.Ctx.SetContextSequence(goxpath.Sequence{node})
-		tc.XPath.Ctx.SetCurrentItem(node)
+		tc.XPath.Ctx.SetCurrentItem(current)
 		result, err := tc.XPath.Evaluate(expr)
 		if err != nil {
 			return nil, err
@@ -474,6 +475,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	}
 
 	tc.keyIndexCache = make(map[string]*keyIndex)
+	tc.otherKeyIndexes = make(map[string]rootKeyIndex)
 	tc.documentCache = make(map[string]*goxml.XMLDocument)
 	tc.registerKeyFunction(ss)
 	tc.registerDocumentFunction()
@@ -481,12 +483,12 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 
 	// Set up key lookup for match pattern key() support.
 	if len(ss.Keys) > 0 {
-		matchCtx.KeyLookup = func(keyName, valueExpr string) []goxml.XMLNode {
-			idx, ok := tc.keyIndexCache[keyName]
+		matchCtx.KeyLookup = func(keyName, valueExpr string, node goxml.XMLNode) []goxml.XMLNode {
+			root, ok := documentRoot(node).(*goxml.XMLDocument)
 			if !ok {
-				idx = tc.buildKeyIndex(keyName)
-				tc.keyIndexCache[keyName] = idx
+				return nil // XTDE1270
 			}
+			idx := tc.keyIndexOf(keyName, root)
 			value, err := tc.XPath.Evaluate(valueExpr)
 			if err != nil {
 				return nil
@@ -1495,7 +1497,7 @@ func (instr *XSLMessage) errorCode(ctx *TransformContext, def goxpath.XSQName) (
 			code.Prefix = prefix
 		}
 	}
-	if !isValidName(code.Localname) {
+	if !isNCName(code.Localname) {
 		return def, nil
 	}
 	return code, nil

@@ -62,10 +62,10 @@ type Pattern interface {
 // resolution etc.). Can be extended to wrap a goxpath.Context.
 type MatchContext struct {
 	Namespaces        map[string]string
-	XPathEvalSequence func(expr string, node goxml.XMLNode) ([]any, error)
-	xpath             *goxpath.Parser // evaluates the predicates, nil outside of a transformation
-	current           goxml.XMLNode   // node that is matched against the whole pattern: current() in predicates
-	KeyLookup         func(keyName, valueExpr string) []goxml.XMLNode
+	XPathEvalSequence func(expr string, node, current goxml.XMLNode) ([]any, error)
+	xpath             *goxpath.Parser                                                     // evaluates the predicates, nil outside of a transformation
+	current           goxml.XMLNode                                                       // node that is matched against the whole pattern: current() in predicates
+	KeyLookup         func(keyName, valueExpr string, node goxml.XMLNode) []goxml.XMLNode // searches the tree of node
 }
 
 // --------------------------------------------------------------------------
@@ -449,7 +449,7 @@ func (m *Mode) GetNextRule(node goxml.XMLNode, ctx *MatchContext, currentRule *R
 func comesAfter(currentRule *Rule) func(*Rule) bool {
 	return func(r *Rule) bool {
 		cmp := r.compareRank(currentRule)
-		return cmp < 0 || cmp == 0 && r.Sequence < currentRule.Sequence
+		return cmp < 0 || cmp == 0 && (r.Sequence < currentRule.Sequence || r.Sequence == currentRule.Sequence && r.Part < currentRule.Part)
 	}
 }
 
@@ -562,14 +562,10 @@ func insertRule(r *Rule, chain *ruleChain) {
 }
 
 // patternNeedsMatch returns true for patterns that require actual matching
-// even when the fingerprint matches (predicates, ancestor checks).
+// even when the fingerprint matches. The buckets go by local name.
 func patternNeedsMatch(p Pattern) bool {
-	switch p.(type) {
-	// The buckets go by local name, a NameTest also checks the namespace.
-	case *PredicatePattern, *AncestorQualifiedPattern, *NameTest:
-		return true
-	}
-	return false
+	_, ok := p.(*LocalWildcardTest)
+	return !ok
 }
 
 func sortRulesByComputedRank(rules []*Rule) {

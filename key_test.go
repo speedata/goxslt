@@ -52,7 +52,7 @@ func TestCompositeKey(t *testing.T) {
 	} {
 		runKeyTest(t, source, key, `<xsl:value-of select="key('k', `+tc.value+`)/@id"/>`, tc.want)
 		runKeyTest(t, source, key, `<xsl:value-of select="key('k', `+tc.value+`, /doc)/@id"/>`, tc.want)
-		runKeyTest(t, source, key+`<xsl:template match="i"/><xsl:template match="key('k', `+tc.value+`)" priority="2"><xsl:value-of select="@id, ''"/></xsl:template>`,
+		runKeyTest(t, source, key+`<xsl:variable name="v" select="`+tc.value+`"/><xsl:template match="i"/><xsl:template match="key('k', $v)" priority="2"><xsl:value-of select="@id, ''"/></xsl:template>`,
 			`<xsl:variable name="r"><xsl:apply-templates select="doc/i"/></xsl:variable><xsl:value-of select="normalize-space($r)"/>`, tc.want)
 	}
 }

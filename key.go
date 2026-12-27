@@ -61,9 +61,37 @@ func (idx *keyIndex) lookup(value goxpath.Sequence) []goxml.XMLNode {
 	return nodes.SortAndEliminateDuplicates()
 }
 
-// buildKeyIndex builds the index for the named key for the source document.
-func (tc *TransformContext) buildKeyIndex(keyName string) *keyIndex {
-	return tc.buildKeyIndexFrom(keyName, tc.SourceDoc)
+// rootKeyIndex is the index for a key in the tree with the given root.
+type rootKeyIndex struct {
+	root goxml.XMLNode
+	idx  *keyIndex
+}
+
+// keyIndexOf returns the index for the named key in the tree or subtree with the
+// given root. Nil stands for the source document.
+func (tc *TransformContext) keyIndexOf(keyName string, root goxml.XMLNode) *keyIndex {
+	if root == nil || root == goxml.XMLNode(tc.SourceDoc) {
+		idx, ok := tc.keyIndexCache[keyName]
+		if !ok {
+			idx = tc.buildKeyIndexFrom(keyName, tc.SourceDoc)
+			tc.keyIndexCache[keyName] = idx
+		}
+		return idx
+	}
+	switch root.(type) {
+	case *goxml.XMLDocument, *goxml.Element:
+	default: // a single node
+		return tc.buildKeyIndexFrom(keyName, root)
+	}
+	// There can be many temporary trees, but usually one after the other.
+	if last := tc.otherKeyIndexes[keyName]; last.root == root {
+		return last.idx
+	}
+	idx := tc.buildKeyIndexFrom(keyName, root)
+	if !tc.buildingKeyIndex[keyName] { // otherwise the index is empty
+		tc.otherKeyIndexes[keyName] = rootKeyIndex{root, idx}
+	}
+	return idx
 }
 
 // buildKeyIndexFrom builds the index for the named key by traversing the tree
@@ -157,14 +185,28 @@ func (tc *TransformContext) registerKeyFunction(ss *Stylesheet) {
 
 			var idx *keyIndex
 			if len(args) >= 3 && len(args[2]) > 0 {
-				// 3-arg form: build index from each subtree root in arg3.
-				idx = tc.newKeyIndex(keyName)
+				// 3-arg form: search the subtree of the node. More than one
+				// node is tolerated.
 				for _, item := range args[2] {
-					if node, ok := item.(goxml.XMLNode); ok {
-						for k, nodes := range tc.buildKeyIndexFrom(keyName, node).entries {
-							idx.entries[k] = append(idx.entries[k], nodes...)
+					node, ok := item.(goxml.XMLNode)
+					if !ok {
+						continue
+					}
+					subtree := tc.keyIndexOf(keyName, node)
+					if idx == nil {
+						idx = subtree
+						continue
+					}
+					merged := tc.newKeyIndex(keyName)
+					for _, entries := range []map[string][]goxml.XMLNode{idx.entries, subtree.entries} {
+						for k, nodes := range entries {
+							merged.entries[k] = append(merged.entries[k], nodes...)
 						}
 					}
+					idx = merged
+				}
+				if idx == nil {
+					idx = tc.newKeyIndex(keyName)
 				}
 			} else {
 				// 2-arg form: determine document root from context node.
@@ -178,18 +220,7 @@ func (tc *TransformContext) registerKeyFunction(ss *Stylesheet) {
 						}
 					}
 				}
-				if docRoot == nil || docRoot == goxml.XMLNode(tc.SourceDoc) {
-					// Source document: use cache.
-					var ok bool
-					idx, ok = tc.keyIndexCache[keyName]
-					if !ok {
-						idx = tc.buildKeyIndex(keyName)
-						tc.keyIndexCache[keyName] = idx
-					}
-				} else {
-					// RTF or other document: build fresh index.
-					idx = tc.buildKeyIndexFrom(keyName, docRoot)
-				}
+				idx = tc.keyIndexOf(keyName, docRoot)
 			}
 
 			nodes := idx.lookup(args[1])

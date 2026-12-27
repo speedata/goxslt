@@ -1,7 +1,6 @@
 package goxslt
 
 import (
-	"maps"
 	"strconv"
 	"strings"
 
@@ -68,7 +67,7 @@ func (p *AnyNodeTest) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 	// node() in a match pattern matches element, text, comment, PI — but NOT
 	// attributes, namespace nodes, or the document node.
 	switch node.(type) {
-	case *goxml.Attribute, *goxml.XMLDocument:
+	case *goxml.Attribute, goxml.NamespaceNode, *goxml.XMLDocument:
 		return false
 	default:
 		return true
@@ -190,26 +189,10 @@ type AncestorQualifiedPattern struct {
 }
 
 func (p *AncestorQualifiedPattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
-	if ctx != nil && ctx.current == nil {
-		ctx.current = node
-		defer func() { ctx.current = nil }()
-	}
-	if !p.BasePattern.Matches(node, ctx) {
-		return false
-	}
-	parent := node.GetParent()
-	if parent == nil {
-		return false
-	}
-	if !p.UseAncestor {
-		return p.UpperPattern.Matches(parent, ctx)
-	}
-	for anc := parent; anc != nil; anc = anc.GetParent() {
-		if p.UpperPattern.Matches(anc, ctx) {
-			return true
-		}
-	}
-	return false
+	defer ctx.enter(node)()
+	return eachContext(p.BasePattern, node, ctx, false, func(step goxml.XMLNode) bool {
+		return p.eachUpper(step, func(upper goxml.XMLNode) bool { return p.UpperPattern.Matches(upper, ctx) })
+	})
 }
 
 func (p *AncestorQualifiedPattern) Fingerprint() string       { return p.BasePattern.Fingerprint() }
@@ -224,98 +207,73 @@ type PredicatePattern struct {
 	BasePattern   Pattern
 	PredicateExpr string // XPath expression from the match pattern
 	PredicateFunc func(node goxml.XMLNode, ctx *MatchContext) bool
+
+	baseExpr string // BasePattern as XPath expression if it is rooted, see isRooted
 }
 
 func (p *PredicatePattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
-	if ctx != nil && ctx.current == nil {
-		ctx.current = node
-		defer func() { ctx.current = nil }()
-	}
-	if !p.BasePattern.Matches(node, ctx) {
-		return false
-	}
-	if p.PredicateExpr != "" {
-		// Handle numeric positional predicates: [N] means position()=N
-		// among siblings that match the base pattern.
-		if want, err := strconv.Atoi(strings.TrimSpace(p.PredicateExpr)); err == nil {
-			pos, _ := p.position(node, ctx)
-			return pos == want
+	defer ctx.enter(node)()
+	switch {
+	case isItemPattern(p):
+		// The item is a sequence of its own.
+		if !p.BasePattern.Matches(node, ctx) {
+			return false
 		}
-		if ctx != nil && ctx.xpath != nil {
-			return p.evaluate(node, ctx)
+		ok, _ := p.holds(node, ctx, func() (int, int) { return 1, 1 })
+		return ok
+	case isRooted(p):
+		if !p.BasePattern.Matches(node, ctx) {
+			return false
 		}
+		ok, _ := p.holds(node, ctx, func() (int, int) { return p.position(node, nil, ctx) })
+		return ok
 	}
-	if p.PredicateFunc != nil {
-		return p.PredicateFunc(node, ctx)
-	}
-	return true
+	return eachContext(p, node, ctx, true, isStart)
 }
 
-// evaluate evaluates the predicate. An error means that the node does not
-// match.
-func (p *PredicatePattern) evaluate(node goxml.XMLNode, ctx *MatchContext) bool {
-	xpCtx, current := ctx.xpath.Ctx, ctx.current
-	oldPos, oldSize := xpCtx.Pos, xpCtx.Size()
-	defer func() {
-		ctx.current = current
-		xpCtx.Pos = oldPos
-		xpCtx.SetSize(oldSize)
-	}()
+// holds reports whether the predicate is true for node. The function position
+// returns the position of node in the sequence to be filtered and its size, it
+// is called if the predicate depends on it. An error means that the node does
+// not match.
+func (p *PredicatePattern) holds(node goxml.XMLNode, ctx *MatchContext, position func() (pos, size int)) (ok, depends bool) {
+	if want, err := strconv.Atoi(strings.TrimSpace(p.PredicateExpr)); err == nil {
+		pos, _ := position()
+		return pos == want, true
+	}
+	if p.PredicateExpr == "" || ctx == nil || ctx.xpath == nil {
+		return p.PredicateFunc == nil || p.PredicateFunc(node, ctx), false
+	}
+
 	// The position takes time, few predicates need it.
 	pos, size := 1, 1
 	hasPosition := strings.Contains(p.PredicateExpr, "position") || strings.Contains(p.PredicateExpr, "last")
 	if hasPosition {
-		pos, size = p.position(node, ctx)
+		pos, size = position()
 	}
+	xpCtx := ctx.xpath.Ctx
+	oldPos, oldSize := xpCtx.Pos, xpCtx.Size()
 	xpCtx.Pos = pos
 	xpCtx.SetSize(size)
 	xpCtx.SetContextSequence(goxpath.Sequence{node})
-	xpCtx.SetCurrentItem(current)
-	ctx.current = nil // the predicate can call functions that match other patterns
+	xpCtx.SetCurrentItem(ctx.current)
+	resume := ctx.suspend()
 	result, err := ctx.xpath.Evaluate(p.PredicateExpr)
+	resume()
+	xpCtx.Pos = oldPos
+	xpCtx.SetSize(oldSize)
 	if err != nil {
-		return false
+		return false, hasPosition
 	}
 	if len(result) == 1 {
 		if want, ok := goxpath.ToFloat64(result[0]); ok {
 			if !hasPosition {
-				ctx.current = current
-				pos, _ = p.position(node, ctx)
+				pos, _ = position()
 			}
-			return float64(pos) == want
+			return float64(pos) == want, true
 		}
 	}
 	matches, err := goxpath.BooleanValue(result)
-	return err == nil && matches
-}
-
-// position returns the position of node among the children of its parent (for
-// an attribute: the attributes of the element) that match the base pattern, and
-// their number.
-func (p *PredicatePattern) position(node goxml.XMLNode, ctx *MatchContext) (pos, size int) {
-	parent := node.GetParent()
-	if parent == nil || isItemPattern(p.BasePattern) {
-		return 1, 1 // the item is a sequence of its own
-	}
-	siblings := parent.Children()
-	if elt, ok := parent.(*goxml.Element); ok {
-		if _, isAttr := node.(*goxml.Attribute); isAttr {
-			siblings = nil
-			for _, attr := range elt.Attributes() {
-				siblings = append(siblings, attr)
-			}
-		}
-	}
-	nodeID := node.GetID()
-	for _, sibling := range siblings {
-		if p.BasePattern.Matches(sibling, ctx) {
-			size++
-			if sibling.GetID() == nodeID {
-				pos = size
-			}
-		}
-	}
-	return pos, size
+	return err == nil && matches, hasPosition
 }
 
 func (p *PredicatePattern) Fingerprint() string       { return p.BasePattern.Fingerprint() }
@@ -363,7 +321,16 @@ func (p *UnionPattern) MatchesNodeKind() NodeKind {
 	return kind
 }
 
-func (p *UnionPattern) DefaultPriority() float64 { return -0.5 }
+// DefaultPriority is only used for a union in a larger pattern, such as
+// (a|b) except c. Otherwise each alternative has a priority of its own, see
+// addTemplateRule.
+func (p *UnionPattern) DefaultPriority() float64 {
+	priority := -0.5
+	for _, sub := range p.Patterns {
+		priority = max(priority, sub.DefaultPriority())
+	}
+	return priority
+}
 
 // --------------------------------------------------------------------------
 // KeyPattern — matches nodes that are in the result of a key() call
@@ -380,7 +347,8 @@ func (p *KeyPattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 	if ctx == nil || ctx.KeyLookup == nil {
 		return false
 	}
-	nodes := ctx.KeyLookup(p.KeyName, p.ValueExpr)
+	defer ctx.suspend()()
+	nodes := ctx.KeyLookup(p.KeyName, p.ValueExpr, node)
 	nodeID := node.GetID()
 	for _, n := range nodes {
 		if n.GetID() == nodeID {
@@ -410,30 +378,9 @@ func newXPathPattern(expr string, namespaces map[string]string) (Pattern, error)
 	return &XPathPattern{Expr: expr, Namespaces: namespaces}, nil
 }
 
-// checkPatternPrefixes raises XPST0081 for an undeclared prefix in a name test
-// of an XPath expression in a pattern. This has to happen at compile time: when
-// a pattern is matched, an error only means that the node does not match.
-func checkPatternPrefixes(expr string, namespaces map[string]string) error {
-	known := maps.Clone(predefinedNamespaces)
-	maps.Copy(known, namespaces)
-	err := goxpath.CheckNameTests(expr, known)
-	if code, _ := goxpath.XPathErrorCode(err); code == "XPST0081" {
-		return err
-	}
-	return nil
-}
-
 func (p *XPathPattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
-	if ctx == nil || ctx.XPathEvalSequence == nil {
-		return false
-	}
-	result, err := ctx.XPathEvalSequence(p.Expr, node)
-	if err != nil {
-		return false
-	}
-	nodeID := node.GetID()
-	for _, item := range result {
-		if n, ok := item.(goxml.XMLNode); ok && n.GetID() == nodeID {
+	for _, n := range ctx.evaluateNodes(p.Expr, node) {
+		if sameNode(n, node) {
 			return true
 		}
 	}
