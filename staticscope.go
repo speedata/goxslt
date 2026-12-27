@@ -6,13 +6,15 @@ import (
 )
 
 // staticScope is the part of the static context that is the same for all XPath
-// expressions of an element: the namespaces and the default collation. For the
-// base URI, which depends on the place of execution, see withStaticContext.
+// expressions of an element: the namespaces, with the xpath-default-namespace,
+// and the default collation. For the base URI, which depends on the place of
+// execution, see withStaticContext.
 //
 // A declaration (a template, a function, ...) has a complete scope, see
 // declarationScope. The elements in it only have what they change, see ownScope.
 type staticScope struct {
-	// Namespaces has the prefixes for Context.Namespaces, nil means unchanged.
+	// Namespaces has the prefixes for Context.Namespaces and under "" the
+	// Context.DefaultElementNamespace, nil means unchanged.
 	// Transformations share the map, so it must not be modified.
 	Namespaces map[string]string
 	// Collation is the default collation, nil means unchanged.
@@ -43,14 +45,17 @@ func (s staticScope) isEmpty() bool {
 // enter makes s the current scope of ctx. The returned function restores the
 // previous one.
 func (s staticScope) enter(ctx *goxpath.Context) func() {
-	namespaces, coll := ctx.Namespaces, ctx.DefaultCollation
+	namespaces, elementNS, coll := ctx.Namespaces, ctx.DefaultElementNamespace, ctx.DefaultCollation
 	if s.Namespaces != nil {
 		ctx.Namespaces = s.Namespaces
+		ctx.DefaultElementNamespace = s.Namespaces[""]
 	}
 	if s.Collation != nil {
 		ctx.DefaultCollation = s.Collation
 	}
-	return func() { ctx.Namespaces, ctx.DefaultCollation = namespaces, coll }
+	return func() {
+		ctx.Namespaces, ctx.DefaultElementNamespace, ctx.DefaultCollation = namespaces, elementNS, coll
+	}
 }
 
 // xpathNamespaces returns the namespaces for the XPath expressions of elt.
@@ -65,7 +70,8 @@ func xpathNamespaces(elt *goxml.Element) map[string]string {
 }
 
 // changesNamespaces reports whether xpathNamespaces returns something else for
-// elt than for its parent. The default namespace does not matter for XPath.
+// elt than for its parent. The default namespace does not matter for XPath, only
+// the xpath-default-namespace.
 func changesNamespaces(elt *goxml.Element) bool {
 	parent, ok := elt.Parent.(*goxml.Element)
 	if !ok {

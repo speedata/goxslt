@@ -62,7 +62,7 @@ func TestSequenceTypeOfNodes(t *testing.T) {
 		{"attribute to double", in(`<xsl:variable name="v" as="xs:double" select="/doc/@n"/><xsl:value-of select="$v + 1.5"/>`), "1.5"},
 		{"attribute to boolean", in(`<xsl:variable name="v" as="xs:boolean" select="/doc/@n"/><xsl:value-of select="$v"/>`), "false"},
 
-		{"xpath-default-namespace", in(`<xsl:variable name="v" as="element(foo)" select="/doc/q:foo" xpath-default-namespace="urn:p"/><xsl:value-of select="count($v)"/>`), "1"},
+		{"xpath-default-namespace", in(`<xsl:variable name="v" as="element(foo)" select="/*/foo" xpath-default-namespace="urn:p"/><xsl:value-of select="count($v)"/>`), "1"},
 		{"local namespace", in(`<xsl:variable name="v" as="element(l:foo)" select="/doc/q:foo" xmlns:l="urn:p"/><xsl:value-of select="count($v)"/>`), "1"},
 		{"content", in(`<xsl:variable name="v" as="element(row)*"><row/><row/></xsl:variable><xsl:value-of select="count($v)"/>`), "2"},
 		{"other content", in(`<xsl:variable name="v" as="element(row)*"><row/><cell/></xsl:variable>`), "XTTE0570"},

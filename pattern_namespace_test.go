@@ -15,7 +15,7 @@ func TestPatternNamespaces(t *testing.T) {
 	// show applies templates to the attributes and children of r, a node
 	// that no template under test matches gives no output.
 	const show = `<xsl:template match="@*|*" priority="-9"/>
-		<xsl:template match="/"><xsl:apply-templates select="r/@*, r/*"/></xsl:template>`
+		<xsl:template match="/"><xsl:apply-templates select="*/@*, */*"/></xsl:template>`
 	const head = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"`
 	testdata := []struct {
 		name, stylesheet, want string

@@ -545,6 +545,7 @@ attr/shadow/shadow-002
 attr/shadow/shadow-003
 attr/shadow/shadow-004
 attr/shadow/shadow-005
+attr/shadow/shadow-006
 attr/shadow/shadow-007
 attr/static/static-001
 attr/static/static-001a
@@ -772,13 +773,20 @@ attr/version/version-029
 attr/version/version-030
 attr/version/version-032
 attr/xpath-default-namespace/xpath-default-namespace-0101
+attr/xpath-default-namespace/xpath-default-namespace-0102
 attr/xpath-default-namespace/xpath-default-namespace-0103
+attr/xpath-default-namespace/xpath-default-namespace-0104
 attr/xpath-default-namespace/xpath-default-namespace-0105
+attr/xpath-default-namespace/xpath-default-namespace-0106
+attr/xpath-default-namespace/xpath-default-namespace-0107
+attr/xpath-default-namespace/xpath-default-namespace-0108
 attr/xpath-default-namespace/xpath-default-namespace-0201
 attr/xpath-default-namespace/xpath-default-namespace-0202
+attr/xpath-default-namespace/xpath-default-namespace-0301
 attr/xpath-default-namespace/xpath-default-namespace-0401
 attr/xpath-default-namespace/xpath-default-namespace-0501
 attr/xpath-default-namespace/xpath-default-namespace-0502
+attr/xpath-default-namespace/xpath-default-namespace-0601
 attr/xpath-default-namespace/xpath-default-namespace-0901
 attr/xpath-default-namespace/xpath-default-namespace-1001
 attr/xpath-default-namespace/xpath-default-namespace-1101
@@ -1309,6 +1317,7 @@ expr/axes/axes-159
 expr/axes/axes-160
 expr/axes/axes-161
 expr/axes/axes-162
+expr/axes/axes-163
 expr/axes/axes-165
 expr/axes/axes-167
 expr/axes/axes-168
@@ -2810,6 +2819,8 @@ insn/choose/choose-1203
 insn/choose/choose-1204
 insn/choose/choose-1301
 insn/choose/choose-1401
+insn/choose/choose-1501
+insn/choose/choose-1502
 insn/choose/choose-1601
 insn/choose/choose-1701
 insn/choose/choose-1702
@@ -2898,7 +2909,9 @@ insn/copy/copy-2701
 insn/copy/copy-2901
 insn/copy/copy-3001
 insn/copy/copy-3002
+insn/copy/copy-3101
 insn/copy/copy-3102
+insn/copy/copy-3301
 insn/copy/copy-3302
 insn/copy/copy-3401
 insn/copy/copy-3601
@@ -3195,6 +3208,7 @@ insn/number/number-1101
 insn/number/number-1102
 insn/number/number-1301
 insn/number/number-1401
+insn/number/number-1501
 insn/number/number-1901
 insn/number/number-1902
 insn/number/number-1903
@@ -5760,6 +5774,7 @@ type/namespace/namespace-3903
 type/namespace/namespace-4001
 type/namespace/namespace-4003
 type/namespace/namespace-4006
+type/namespace/namespace-4101
 type/namespace/namespace-4801
 type/namespace/namespace-4901
 type/namespace/namespace-5001

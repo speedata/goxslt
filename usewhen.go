@@ -228,7 +228,9 @@ func (cc *compileContext) useWhen(elt *goxml.Element) (bool, error) {
 // context item, and the only variables are the static ones declared so far.
 func (cc *compileContext) evalStatic(elt *goxml.Element, expr string) (goxpath.Sequence, error) {
 	xp := &goxpath.Parser{Ctx: goxpath.NewContext(nil)}
-	maps.Copy(xp.Ctx.Namespaces, patternNamespaces(elt))
+	namespaces := patternNamespaces(elt)
+	maps.Copy(xp.Ctx.Namespaces, namespaces)
+	xp.Ctx.DefaultElementNamespace = namespaces[""]
 	xp.Ctx.Strict = true
 	xp.Ctx.Store = map[any]any{}
 	if uri := staticBaseURI(cc.moduleURI, elt); uri != "" {
