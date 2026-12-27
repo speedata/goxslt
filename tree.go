@@ -59,7 +59,11 @@ func finishNode(n goxml.XMLNode) goxml.XMLNode {
 func copyNode(n goxml.XMLNode) goxml.XMLNode {
 	switch t := n.(type) {
 	case *goxml.XMLDocument:
-		doc := &goxml.XMLDocument{}
+		// The copy has the base URI of the original, but no document URI.
+		doc := &goxml.XMLDocument{BaseURI: t.BaseURI}
+		if doc.BaseURI == "" {
+			doc.BaseURI = t.DocumentURI
+		}
 		for _, child := range t.Children() {
 			doc.Append(copyNode(child))
 		}
@@ -127,7 +131,7 @@ func (ctx *TransformContext) constructDocument(body func() error) error {
 	if ctx.isNodeContent(ctx.output()) {
 		return body()
 	}
-	doc := &goxml.XMLDocument{}
+	doc := &goxml.XMLDocument{BaseURI: ctx.baseURI()}
 	ctx.pushOutput(doc)
 	err := body()
 	ctx.popOutput()

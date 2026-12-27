@@ -59,7 +59,12 @@ func init() {
 		MaxArg:    1,
 		F: func(ctx *goxpath.Context, args []goxpath.Sequence) (goxpath.Sequence, error) {
 			var node any
-			if len(args) == 0 || len(args[0]) == 0 {
+			if len(args) > 0 && len(args[0]) == 0 {
+				return goxpath.Sequence{""}, nil
+			}
+			// Of several nodes the first counts, as in XSLT 1.0. Stylesheets
+			// use this for grouping: generate-id(key('k', @x)).
+			if len(args) == 0 {
 				seq := ctx.GetContextSequence()
 				if len(seq) == 0 {
 					return goxpath.Sequence{""}, nil
@@ -387,7 +392,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		ss.stripSpace(sourceDoc, false)
 	}
 
-	resultDoc := &goxml.XMLDocument{}
+	resultDoc := &goxml.XMLDocument{BaseURI: ss.BaseURI}
 
 	xp := &goxpath.Parser{Ctx: goxpath.NewContext(sourceDoc)}
 
@@ -1227,7 +1232,7 @@ func (ctx *TransformContext) variableContent(children []Instruction, tree bool) 
 	if !tree {
 		return ctx.evalSequence(children)
 	}
-	doc := &goxml.XMLDocument{}
+	doc := &goxml.XMLDocument{BaseURI: ctx.baseURI()}
 	ctx.pushOutput(doc)
 	defer ctx.popOutput()
 	if err := ctx.executeAll(children); err != nil {
@@ -1682,7 +1687,7 @@ func (instr *XSLResultDocument) Execute(ctx *TransformContext) error {
 		return nil
 	}
 
-	secDoc := &goxml.XMLDocument{}
+	secDoc := &goxml.XMLDocument{BaseURI: ctx.baseURI()}
 	ctx.pushOutput(secDoc)
 	for _, child := range instr.Children {
 		if err := child.Execute(ctx); err != nil {
@@ -2652,6 +2657,7 @@ func (tc *TransformContext) loadDocument(uri, baseURI string) (*goxml.XMLDocumen
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", uri, err)
 	}
+	doc.DocumentURI = fileURI(absPath)
 
 	if len(tc.Stylesheet.SpaceRules) > 0 {
 		tc.Stylesheet.stripSpace(doc, false)

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,6 +90,10 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error parsing source XML: %v\n", err)
 			os.Exit(1)
+		}
+		if abs, err := filepath.Abs(sourcePath); err == nil {
+			uri := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+			sourceDoc.DocumentURI = uri.String()
 		}
 	} else {
 		// Create an empty document for initial-template mode.

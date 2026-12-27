@@ -1065,6 +1065,7 @@ func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironm
 		}
 		t.Fatal("parsing source XML:", err)
 	}
+	sourceDoc.DocumentURI = w3cSourceURI(tc, envMap, baseDir)
 
 	// Get stylesheet path — from test or from environment.
 	var xsltPath string
@@ -1126,6 +1127,25 @@ func runW3CTestCase(t *testing.T, tc w3cTestCase, envMap map[string]*w3cEnvironm
 	// Check assertion.
 	w3cMarkWhitespaceInsensitive(tc.Name, &tc.Result)
 	w3cAssertResult(t, tc.Result, got, baseDir)
+}
+
+// w3cSourceURI returns the URI of the source document, or "" if its content is
+// in the test catalog.
+func w3cSourceURI(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDir string) string {
+	sources := tc.Environment.Sources
+	if env, ok := envMap[tc.Environment.Ref]; ok && tc.Environment.Ref != "" {
+		sources = append(slices.Clone(env.Sources), sources...)
+	}
+	for _, src := range sources {
+		if src.Role == "." {
+			if src.File == "" {
+				return ""
+			}
+			abs, _ := filepath.Abs(filepath.Join(baseDir, src.File))
+			return fileURI(abs)
+		}
+	}
+	return ""
 }
 
 func w3cResolveSource(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDir string) (string, error) {

@@ -252,6 +252,9 @@ func parseXMLFile(path string) (*goxml.XMLDocument, error) {
 	if err != nil {
 		return nil, fmt.Errorf("XSLT: error parsing %s: %w", path, err)
 	}
+	if abs, err := filepath.Abs(path); err == nil {
+		doc.DocumentURI = fileURI(abs)
+	}
 	return doc, nil
 }
 

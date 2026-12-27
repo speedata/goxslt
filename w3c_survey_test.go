@@ -686,6 +686,7 @@ func runSurveyTestCase(tc w3cTestCase, envMap map[string]*w3cEnvironment, baseDi
 		}
 		return surveyResult{Status: "FAIL", Error: "source parse: " + err.Error()}
 	}
+	sourceDoc.DocumentURI = w3cSourceURI(tc, envMap, baseDir)
 
 	var xsltPath string
 	if len(tc.Test.Stylesheets) > 0 {

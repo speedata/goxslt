@@ -74,3 +74,37 @@ func TestImportHref(t *testing.T) {
 		t.Errorf("got %q, want abc", got)
 	}
 }
+
+// TestBaseURIOfDocuments checks fn:base-uri and fn:document-uri for documents
+// that are read and for documents that the stylesheet constructs.
+func TestBaseURIOfDocuments(t *testing.T) {
+	got := transformFiles(t, map[string]string{
+		"main.xsl": xslHead + `<xsl:template match="/">
+				<xsl:variable name="tree"><a><b xml:base="b/"/></a></xsl:variable>
+				<xsl:variable name="copy" as="document-node()"><xsl:copy-of select="doc('sub/d.xml')"/></xsl:variable>
+				<xsl:value-of separator="|" select="
+					base-uri(doc('sub/d.xml')/d), document-uri(doc('sub/d.xml')), document-uri(document('')),
+					base-uri($tree), base-uri($tree//b), count(document-uri($tree)),
+					base-uri($copy/d), count(document-uri($copy)),
+					count(base-uri(/)), generate-id(()) = ''"/>
+			</xsl:template></xsl:stylesheet>`,
+		"sub/d.xml": `<d/>`,
+	}, `<x/>`)
+	want := `^file://(/[^|]+)/sub/d\.xml\|file:///[^|]+/sub/d\.xml\|file:///[^|]+/main\.xsl` +
+		`\|file:///[^|]+/main\.xsl\|file:///[^|]+/b/\|0` +
+		`\|file:///[^|]+/sub/d\.xml\|0\|0\|true$`
+	if !regexp.MustCompile(want).MatchString(got) {
+		t.Errorf("%s\ndoes not match %s", got, want)
+	}
+}
+
+// TestGenerateIDOfSeveralNodes checks the grouping of XSLT 1.0 stylesheets.
+func TestGenerateIDOfSeveralNodes(t *testing.T) {
+	got := transformFiles(t, map[string]string{
+		"main.xsl": xslHead + `<xsl:key name="k" match="i" use="@g"/>
+			<xsl:template match="/"><xsl:value-of select="//i[generate-id() = generate-id(key('k', @g))]/@g"/></xsl:template></xsl:stylesheet>`,
+	}, `<r><i g="a"/><i g="b"/><i g="a"/></r>`)
+	if want := "a b"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
