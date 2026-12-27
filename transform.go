@@ -452,17 +452,7 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 		params:             opts.Parameters,
 	}
 
-	// Set up XPath evaluation for match pattern predicates.
-	matchCtx.XPathEval = func(expr string, node goxml.XMLNode) (bool, error) {
-		tc.XPath.Ctx.SetContextSequence(goxpath.Sequence{node})
-		// current() in pattern predicates returns the node being matched.
-		tc.XPath.Ctx.SetCurrentItem(node)
-		result, err := tc.XPath.Evaluate(expr)
-		if err != nil {
-			return false, err
-		}
-		return goxpath.BooleanValue(result)
-	}
+	// Set up XPath evaluation for match patterns such as id().
 	matchCtx.XPathEvalSequence = func(expr string, node goxml.XMLNode) ([]any, error) {
 		tc.XPath.Ctx.SetContextSequence(goxpath.Sequence{node})
 		tc.XPath.Ctx.SetCurrentItem(node)
@@ -1658,74 +1648,6 @@ func (instr *XSLAnalyzeString) Execute(ctx *TransformContext) error {
 	// Restore previous regex-groups.
 	ctx.XPath.Ctx.Store["regex-groups"] = prevGroups
 
-	return nil
-}
-
-// --------------------------------------------------------------------------
-// XSLNumber
-// --------------------------------------------------------------------------
-
-func (instr *XSLNumber) Execute(ctx *TransformContext) error {
-	// Determine the source node for counting.
-	sourceNode := ctx.CurrentNode
-	if instr.Select == "" && sourceNode == nil {
-		return fmt.Errorf("XTTE0990: xsl:number requires a context node")
-	}
-	if instr.Select != "" {
-		result, err := ctx.evalXPath(instr.Select)
-		if err != nil {
-			return fmt.Errorf("xsl:number select='%s': %w", instr.Select, err)
-		}
-		nodes := sequenceToNodes(result)
-		if len(nodes) == 0 {
-			return nil
-		}
-		sourceNode = nodes[0]
-	}
-
-	var numbers []int
-
-	if instr.Value != "" {
-		// Direct value expression.
-		prevNode := ctx.CurrentNode
-		ctx.CurrentNode = sourceNode
-		nums, err := numberValue(ctx, instr.Value)
-		ctx.CurrentNode = prevNode
-		if err != nil {
-			return err
-		}
-		numbers = nums
-	} else {
-		// Count-based numbering: use pre-compiled patterns from compile time.
-		countPat := instr.CountPat
-		if countPat == nil {
-			countPat = defaultCountPattern(sourceNode)
-		}
-
-		fromPat := instr.FromPat
-
-		mc := ctx.MatchCtx
-
-		switch instr.Level {
-		case "single":
-			numbers = numberSingle(sourceNode, countPat, fromPat, mc)
-		case "multiple":
-			numbers = numberMultiple(sourceNode, countPat, fromPat, mc)
-		case "any":
-			numbers = numberAny(sourceNode, countPat, fromPat, mc)
-		default:
-			return fmt.Errorf("xsl:number: unsupported level='%s'", instr.Level)
-		}
-	}
-
-	if len(numbers) == 0 {
-		return nil
-	}
-
-	text := formatNumbers(numbers, instr.Format)
-	if text != "" {
-		ctx.output().Append(goxml.CharData{Contents: text})
-	}
 	return nil
 }
 

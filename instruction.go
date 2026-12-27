@@ -411,17 +411,3 @@ type KeyDefinition struct {
 	scope               staticScope       // namespaces and default collation of the declaration
 	BackwardsCompatible bool              // effective version below 2.0: key values are compared as strings
 }
-
-// XSLNumber generates a formatted number in the result tree.
-// Corresponds to <xsl:number>.
-type XSLNumber struct {
-	location
-	Select   string  // XPath expression selecting the node to count from (default: context node)
-	Value    string  // XPath expression → direct number (bypasses count/from/level)
-	Count    string  // match pattern string: which nodes to count
-	From     string  // match pattern string: where to start counting
-	Level    string  // "single" (default), "multiple", "any"
-	Format   string  // format picture string (default "1")
-	CountPat Pattern // compiled count pattern (nil means use default)
-	FromPat  Pattern // compiled from pattern (nil means no from)
-}

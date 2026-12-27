@@ -896,7 +896,7 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 		return compileMessage(elt, expandText, namespaces)
 
 	case "number":
-		return compileNumber(elt, namespaces)
+		return compileNumber(elt)
 
 	case "map":
 		children, err := compileChildren(elt, expandText, namespaces)
@@ -2453,41 +2453,6 @@ func compileMessage(elt *goxml.Element, expandText bool, namespaces map[string]s
 		instr.ErrorCode = &avt
 	}
 	return instr, nil
-}
-
-// compileNumber compiles an xsl:number instruction.
-func compileNumber(elt *goxml.Element, namespaces map[string]string) (*XSLNumber, error) {
-	level := attrValue(elt, "level")
-	if level == "" {
-		level = "single"
-	}
-	format := attrValue(elt, "format")
-	if format == "" {
-		format = "1"
-	}
-	n := &XSLNumber{
-		Select: attrValue(elt, "select"),
-		Value:  attrValue(elt, "value"),
-		Count:  attrValue(elt, "count"),
-		From:   attrValue(elt, "from"),
-		Level:  level,
-		Format: format,
-	}
-	if n.Count != "" {
-		pat, err := parseMatchPattern(n.Count, patternNamespaces(elt))
-		if err != nil {
-			return nil, fmt.Errorf("XSLT: xsl:number count='%s': %w", n.Count, err)
-		}
-		n.CountPat = pat
-	}
-	if n.From != "" {
-		pat, err := parseMatchPattern(n.From, patternNamespaces(elt))
-		if err != nil {
-			return nil, fmt.Errorf("XSLT: xsl:number from='%s': %w", n.From, err)
-		}
-		n.FromPat = pat
-	}
-	return n, nil
 }
 
 // compileResultDocument compiles an xsl:result-document instruction.

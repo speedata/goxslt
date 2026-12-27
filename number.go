@@ -3,6 +3,10 @@ package goxslt
 import (
 	"fmt"
 	"math"
+	"math/big"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -10,26 +14,261 @@ import (
 	"github.com/speedata/goxpath"
 )
 
-// --------------------------------------------------------------------------
-// Counting algorithms for xsl:number
-// --------------------------------------------------------------------------
+// xsl:number (XSLT 3.0 §12). The numbering sequences are in goxpath
+// (NumberFormat).
 
-// numberValue evaluates the value expression and returns a single number.
-func numberValue(tc *TransformContext, expr string) ([]int, error) {
-	result, err := tc.evalXPath(expr)
-	if err != nil {
-		return nil, fmt.Errorf("xsl:number value='%s': %w", expr, err)
-	}
-	f, err := goxpath.NumberValue(result)
-	if err != nil {
-		return nil, fmt.Errorf("xsl:number value='%s': %w", expr, err)
-	}
-	n := int(math.Round(f))
-	if n < 1 {
-		n = 0
-	}
-	return []int{n}, nil
+// XSLNumber writes a formatted number.
+type XSLNumber struct {
+	location
+	Select   string  // XPath expression selecting the node to count from (default: context node)
+	Value    string  // XPath expression for the numbers, they are not counted
+	Level    string  // "single" (default), "multiple", "any"
+	CountPat Pattern // nodes to count (nil means nodes like the selected one)
+	FromPat  Pattern // where to start counting (nil means the root)
+
+	Format            *AVT // nil if there is no such attribute, as for the others
+	Lang              *AVT
+	LetterValue       *AVT
+	Ordinal           *AVT
+	StartAt           *AVT
+	GroupingSeparator *AVT
+	GroupingSize      *AVT
+
+	BackwardsCompatible bool // XSLT 1.0 behavior: only the first item of the value, NaN is no error
 }
+
+// numberAVTs returns the attributes that are attribute value templates.
+func (instr *XSLNumber) numberAVTs() map[string]**AVT {
+	return map[string]**AVT{
+		"format": &instr.Format, "lang": &instr.Lang, "letter-value": &instr.LetterValue,
+		"ordinal": &instr.Ordinal, "start-at": &instr.StartAt,
+		"grouping-separator": &instr.GroupingSeparator, "grouping-size": &instr.GroupingSize,
+	}
+}
+
+func compileNumber(elt *goxml.Element) (*XSLNumber, error) {
+	instr := &XSLNumber{Level: "single", BackwardsCompatible: effectiveVersion(elt) < 2}
+	avts := instr.numberAVTs()
+	for _, attr := range elt.Attributes() {
+		if attr.Namespace != "" {
+			continue
+		}
+		var err error
+		switch attr.Name {
+		case "value":
+			instr.Value = attr.Value
+			for _, other := range []string{"select", "level", "count", "from"} {
+				if hasAttr(elt, other) {
+					return nil, fmt.Errorf("XTSE0975: xsl:number must not have both value and %s (line %d)", other, elt.Line)
+				}
+			}
+		case "select":
+			instr.Select = attr.Value
+		case "level":
+			instr.Level = strings.TrimSpace(attr.Value)
+			if !slices.Contains([]string{"single", "multiple", "any"}, instr.Level) {
+				return nil, fmt.Errorf("XTSE0020: xsl:number level='%s' is not single, multiple or any (line %d)", attr.Value, elt.Line)
+			}
+		case "count":
+			instr.CountPat, err = parseMatchPattern(attr.Value, patternNamespaces(elt))
+		case "from":
+			instr.FromPat, err = parseMatchPattern(attr.Value, patternNamespaces(elt))
+		default:
+			avt := avts[attr.Name]
+			if avt == nil {
+				continue
+			}
+			if *avt, err = parseAVTAttr(attr.Value); err == nil && (*avt).isStatic() {
+				if checkNumberAttribute(attr.Name, attr.Value) != nil {
+					err = fmt.Errorf("XTSE0020: invalid value (line %d)", elt.Line)
+				}
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("XSLT: xsl:number %s='%s': %w", attr.Name, attr.Value, err)
+		}
+	}
+	return instr, nil
+}
+
+var (
+	startAtRegexp  = regexp.MustCompile(`^-?[0-9]+(\s+-?[0-9]+)*$`)
+	languageRegexp = regexp.MustCompile(`^([a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*)?$`) // xs:language or empty
+	integerRegexp  = regexp.MustCompile(`^[-+]?[0-9]+$`)
+)
+
+// checkNumberAttribute raises XTDE0030 if the effective value of an attribute is
+// not valid.
+func checkNumberAttribute(name, value string) error {
+	value = strings.TrimSpace(value)
+	valid := true
+	switch name {
+	case "lang":
+		valid = languageRegexp.MatchString(value)
+	case "letter-value":
+		valid = value == "alphabetic" || value == "traditional"
+	case "start-at":
+		valid = startAtRegexp.MatchString(value)
+	case "grouping-size":
+		valid = integerRegexp.MatchString(value)
+	}
+	if !valid {
+		return fmt.Errorf("XTDE0030: xsl:number: invalid value '%s' of %s", value, name)
+	}
+	return nil
+}
+
+// Execute writes the number as a text node.
+func (instr *XSLNumber) Execute(ctx *TransformContext) error {
+	values := make(map[string]string)
+	for name, avt := range instr.numberAVTs() {
+		if *avt == nil {
+			continue
+		}
+		value, err := ctx.evalAVT(**avt)
+		if err != nil {
+			return fmt.Errorf("xsl:number %s: %w", name, err)
+		}
+		if err = checkNumberAttribute(name, value); err != nil {
+			return err
+		}
+		values[name] = value
+	}
+	numbers, err := instr.numbers(ctx)
+	if err != nil {
+		return err
+	}
+	rebase(numbers, strings.Fields(values["start-at"]))
+
+	format := goxpath.NumberFormat{Language: strings.TrimSpace(values["lang"])}
+	switch strings.TrimSpace(values["ordinal"]) {
+	case "", "no", "false", "0":
+	default:
+		format.Ordinal = true
+	}
+	// One of the two attributes alone has no effect.
+	if instr.GroupingSeparator != nil && instr.GroupingSize != nil {
+		format.GroupingSeparator = values["grouping-separator"]
+		// A size out of the range has the same effect as no grouping.
+		format.GroupingSize, _ = strconv.Atoi(strings.TrimSpace(values["grouping-size"]))
+	}
+	picture := "1"
+	if instr.Format != nil {
+		picture = values["format"]
+	}
+	if text := formatNumbers(numbers, picture, format); text != "" {
+		ctx.output().Append(goxml.CharData{Contents: text})
+	}
+	return nil
+}
+
+// numbers returns the place marker: the numbers that are to be formatted, with
+// nil for NaN.
+func (instr *XSLNumber) numbers(ctx *TransformContext) ([]*big.Int, error) {
+	if instr.Value != "" {
+		return instr.numbersOfValue(ctx)
+	}
+	node := ctx.CurrentNode
+	if instr.Select != "" {
+		selected, err := ctx.evalXPath(instr.Select)
+		if err != nil {
+			return nil, fmt.Errorf("xsl:number select='%s': %w", instr.Select, err)
+		}
+		if len(selected) == 1 {
+			node, _ = selected[0].(goxml.XMLNode)
+		}
+		if len(selected) != 1 || node == nil {
+			return nil, fmt.Errorf("XTTE1000: xsl:number select='%s': the value must be a single node", instr.Select)
+		}
+	} else if node == nil || ctx.CurrentItem != nil {
+		return nil, fmt.Errorf("XTTE0990: xsl:number: the context item is not a node")
+	}
+
+	count := instr.CountPat
+	if count == nil {
+		count = defaultCountPattern(node)
+	}
+	counter := nodeCounter{count, instr.FromPat, ctx.MatchCtx}
+	var counted []int
+	switch instr.Level {
+	case "multiple":
+		counted = counter.multiple(node)
+	case "any":
+		counted = counter.any(node)
+	default:
+		counted = counter.single(node)
+	}
+	numbers := make([]*big.Int, len(counted))
+	for i, n := range counted {
+		numbers[i] = big.NewInt(int64(n))
+	}
+	return numbers, nil
+}
+
+// numbersOfValue returns the numbers of the value attribute.
+func (instr *XSLNumber) numbersOfValue(ctx *TransformContext) ([]*big.Int, error) {
+	value, err := ctx.evalXPath(instr.Value)
+	if err == nil {
+		value, err = anyAtomicType.Convert(value)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("xsl:number value='%s': %w", instr.Value, err)
+	}
+	if instr.BackwardsCompatible {
+		if len(value) == 0 {
+			return []*big.Int{nil}, nil
+		}
+		value = value[:1]
+	}
+	numbers := make([]*big.Int, len(value))
+	for i, item := range value {
+		n, ok := integerOf(item)
+		if ok && n.Sign() < 0 || !ok && !instr.BackwardsCompatible {
+			return nil, fmt.Errorf("XTDE0980: xsl:number value='%s': '%s' is not a number that is zero or more", instr.Value, goxpath.ItemStringvalue(item))
+		}
+		numbers[i] = n
+	}
+	return numbers, nil
+}
+
+// integerOf rounds an atomic value. It returns nil if there is no such integer.
+func integerOf(item goxpath.Item) (*big.Int, bool) {
+	switch v := item.(type) {
+	case int:
+		return big.NewInt(int64(v)), true
+	case goxpath.XSInteger:
+		return big.NewInt(int64(v.V)), true
+	case bool:
+		if v {
+			return big.NewInt(1), true
+		}
+		return new(big.Int), true
+	}
+	f, err := goxpath.NumberValue(goxpath.Sequence{item})
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil, false
+	}
+	// The shortest decimal number, so 1e100 is a one and 100 zeros.
+	return new(big.Int).SetString(strconv.FormatFloat(math.Floor(f+0.5), 'f', -1, 64), 10)
+}
+
+// rebase adds the values of the start-at attribute to the numbers, which start
+// at one. The last value is for all following numbers.
+func rebase(numbers []*big.Int, startAt []string) {
+	if len(startAt) == 0 {
+		return
+	}
+	for i, n := range numbers {
+		start, ok := new(big.Int).SetString(startAt[min(i, len(startAt)-1)], 10)
+		if ok && n != nil {
+			n.Add(n, start).Sub(n, big.NewInt(1))
+		}
+	}
+}
+
+// --------------------------------------------------------------------------
+// Counting
+// --------------------------------------------------------------------------
 
 // defaultCountPattern creates a pattern matching nodes with the same name and
 // type as the given node.
@@ -42,148 +281,111 @@ func defaultCountPattern(node goxml.XMLNode) Pattern {
 	case goxml.Comment:
 		return &NodeKindTest{Kind: NodeComment}
 	case goxml.ProcInst:
-		return &NodeKindTest{Kind: NodeProcessingInstruction}
+		return &PINameTest{Name: n.Target}
+	case *goxml.Attribute:
+		return &NameTest{LocalName: n.Name, NamespaceURI: n.Namespace, Kind: NodeAttribute}
 	default:
-		return &AnyNodeTest{}
+		return &NodeKindTest{Kind: NodeKindOf(node)}
 	}
 }
 
-// numberSingle implements level="single": find the nearest ancestor-or-self
-// matching count, then count preceding siblings matching count.
-func numberSingle(node goxml.XMLNode, count, from Pattern, mc *MatchContext) []int {
-	target := findAncestorOrSelf(node, count, from, mc)
-	if target == nil {
-		return nil
-	}
-	return []int{countPrecedingSiblings(target, count, mc) + 1}
+// nodeCounter counts the nodes that match the pattern count, starting at a node
+// that matches from.
+type nodeCounter struct {
+	count, from Pattern
+	ctx         *MatchContext
 }
 
-// numberMultiple implements level="multiple": collect all ancestors-or-self
-// matching count (stopping at from), then count preceding siblings for each.
-func numberMultiple(node goxml.XMLNode, count, from Pattern, mc *MatchContext) []int {
-	var ancestors []goxml.XMLNode
-	cur := node
-	for cur != nil {
-		if from != nil && from.Matches(cur, mc) {
+// startsAt reports whether the counting starts at node: it matches from or is
+// the root.
+func (c *nodeCounter) startsAt(node goxml.XMLNode) bool {
+	return node.GetParent() == nil || c.from != nil && c.from.Matches(node, c.ctx)
+}
+
+// ancestors returns the nodes to count among node and its ancestors, up to the
+// first one where the counting starts. The innermost node comes first.
+func (c *nodeCounter) ancestors(node goxml.XMLNode) []goxml.XMLNode {
+	var counted []goxml.XMLNode
+	for ; node != nil; node = node.GetParent() {
+		if c.count.Matches(node, c.ctx) {
+			counted = append(counted, node)
+		}
+		if c.startsAt(node) {
 			break
 		}
-		if count.Matches(cur, mc) {
-			ancestors = append(ancestors, cur)
-		}
-		cur = cur.GetParent()
 	}
-	if len(ancestors) == 0 {
-		return nil
+	return counted
+}
+
+func (c *nodeCounter) single(node goxml.XMLNode) []int {
+	if ancestors := c.ancestors(node); len(ancestors) > 0 {
+		return []int{c.siblingNumber(ancestors[0])}
 	}
-	// Reverse to get outermost first.
-	for i, j := 0, len(ancestors)-1; i < j; i, j = i+1, j-1 {
-		ancestors[i], ancestors[j] = ancestors[j], ancestors[i]
+	return nil
+}
+
+func (c *nodeCounter) multiple(node goxml.XMLNode) []int {
+	var numbers []int
+	for _, ancestor := range c.ancestors(node) {
+		numbers = append(numbers, c.siblingNumber(ancestor))
 	}
-	numbers := make([]int, len(ancestors))
-	for i, anc := range ancestors {
-		numbers[i] = countPrecedingSiblings(anc, count, mc) + 1
-	}
+	slices.Reverse(numbers)
 	return numbers
 }
 
-// numberAny implements level="any": count all nodes matching count that
-// precede the current node in document order (stopping at from).
-func numberAny(node goxml.XMLNode, count, from Pattern, mc *MatchContext) []int {
-	n := countPrecedingAny(node, count, from, mc)
+// any counts node, its ancestors and all nodes before it, back to the last one
+// where the counting starts.
+func (c *nodeCounter) any(node goxml.XMLNode) []int {
+	n := 0
+	visitPreceding(node, func(node goxml.XMLNode) bool {
+		if c.count.Matches(node, c.ctx) {
+			n++
+		}
+		return c.startsAt(node)
+	})
 	if n == 0 {
 		return nil
 	}
 	return []int{n}
 }
 
-// findAncestorOrSelf walks ancestor-or-self to find the first node matching
-// count. Stops if from is matched (ancestor above the match is ignored).
-func findAncestorOrSelf(node goxml.XMLNode, count, from Pattern, mc *MatchContext) goxml.XMLNode {
-	cur := node
-	for cur != nil {
-		if count.Matches(cur, mc) {
-			return cur
+// visitPreceding visits node, its ancestors and all nodes before it in reverse
+// document order, until visit returns true.
+func visitPreceding(node goxml.XMLNode, visit func(goxml.XMLNode) bool) {
+	for ; node != nil && !visit(node); node = node.GetParent() {
+		for _, sibling := range slices.Backward(precedingSiblings(node)) {
+			if visitBackward(sibling, visit) {
+				return
+			}
 		}
-		if from != nil && from.Matches(cur, mc) {
-			return nil
-		}
-		cur = cur.GetParent()
 	}
-	return nil
 }
 
-// countPrecedingSiblings counts how many preceding siblings match count.
-func countPrecedingSiblings(node goxml.XMLNode, count Pattern, mc *MatchContext) int {
+// visitBackward visits the node and its descendants in reverse document order,
+// until visit returns true.
+func visitBackward(node goxml.XMLNode, visit func(goxml.XMLNode) bool) bool {
+	for _, child := range slices.Backward(node.Children()) {
+		if visitBackward(child, visit) {
+			return true
+		}
+	}
+	return visit(node)
+}
+
+// precedingSiblings returns the siblings before node in document order. An
+// attribute has none.
+func precedingSiblings(node goxml.XMLNode) []goxml.XMLNode {
 	parent := node.GetParent()
 	if parent == nil {
-		return 0
+		return nil
 	}
 	switch node.(type) {
 	case *goxml.Attribute, goxml.NamespaceNode:
-		return 0 // these have no siblings
+		return nil
 	}
 	siblings := parent.Children()
-	n := 0
-	for _, sib := range siblings {
-		if sib.GetID() == node.GetID() {
-			break
-		}
-		if count.Matches(sib, mc) {
-			n++
-		}
-	}
-	return n
-}
-
-// countPrecedingAny counts all nodes matching count that precede node in
-// document order. Stops at from (if set).
-func countPrecedingAny(node goxml.XMLNode, count, from Pattern, mc *MatchContext) int {
-	// Collect all nodes in document order up to and including node.
-	var all []goxml.XMLNode
-	targetID := node.GetID()
-	found := false
-	switch node.(type) {
-	case *goxml.Attribute, goxml.NamespaceNode:
-		// Not a child: it comes directly after its element.
-		if parent := node.GetParent(); parent != nil {
-			collectDocOrder(documentRoot(node), &all, parent.GetID(), &found)
-		}
-		all = append(all, node)
-	default:
-		collectDocOrder(documentRoot(node), &all, targetID, &found)
-	}
-
-	// Count backwards from the node, stopping at from.
-	n := 0
-	// Include the target node itself if it matches.
-	for i := len(all) - 1; i >= 0; i-- {
-		nd := all[i]
-		if from != nil && from.Matches(nd, mc) && nd.GetID() != targetID {
-			break
-		}
-		if count.Matches(nd, mc) {
-			n++
-		}
-	}
-	return n
-}
-
-// collectDocOrder collects nodes in document order, stopping after targetID.
-func collectDocOrder(node goxml.XMLNode, result *[]goxml.XMLNode, targetID int, found *bool) {
-	if *found {
-		return
-	}
-	*result = append(*result, node)
-	if node.GetID() == targetID {
-		*found = true
-		return
-	}
-	for _, child := range node.Children() {
-		collectDocOrder(child, result, targetID, found)
-		if *found {
-			return
-		}
-	}
+	id := node.GetID()
+	return siblings[:max(0, slices.IndexFunc(siblings, func(n goxml.XMLNode) bool { return n.GetID() == id }))]
 }
 
 // documentRoot returns the root of the tree that contains node.
@@ -194,166 +396,67 @@ func documentRoot(node goxml.XMLNode) goxml.XMLNode {
 	return node
 }
 
+// siblingNumber returns one plus the number of preceding siblings to count.
+func (c *nodeCounter) siblingNumber(node goxml.XMLNode) int {
+	n := 1
+	for _, sibling := range precedingSiblings(node) {
+		if c.count.Matches(sibling, c.ctx) {
+			n++
+		}
+	}
+	return n
+}
+
 // --------------------------------------------------------------------------
-// Format tokenizer and number formatting
+// Formatting
 // --------------------------------------------------------------------------
 
-// tokenizeFormat splits a format string into alternating punctuation and
-// format tokens. Alphanumeric runs are tokens, everything else is punctuation.
-// Returns punctuation (len = tokens+1) and tokens.
-func tokenizeFormat(format string) (punctuation []string, tokens []string) {
-	runes := []rune(format)
-	i := 0
-	var punc strings.Builder
-
-	// Leading punctuation.
-	for i < len(runes) && !isFormatToken(runes[i]) {
-		punc.WriteRune(runes[i])
-		i++
-	}
-	punctuation = append(punctuation, punc.String())
-
-	for i < len(runes) {
-		// Token.
-		var tok strings.Builder
-		for i < len(runes) && isFormatToken(runes[i]) {
-			tok.WriteRune(runes[i])
-			i++
-		}
-		tokens = append(tokens, tok.String())
-
-		// Separator.
-		punc.Reset()
-		for i < len(runes) && !isFormatToken(runes[i]) {
-			punc.WriteRune(runes[i])
-			i++
-		}
-		punctuation = append(punctuation, punc.String())
-	}
-	return
-}
-
-// isFormatToken returns true for characters that form format tokens.
-func isFormatToken(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r)
-}
-
-// formatNumber formats a single integer according to a format token.
-func formatNumber(n int, token string) string {
-	if n < 1 {
-		return "0"
-	}
-	switch {
-	case token == "1":
-		return fmt.Sprintf("%d", n)
-	case len(token) > 1 && allDigits(token):
-		// Zero-padded: "01" means width 2, "001" means width 3.
-		return fmt.Sprintf("%0*d", len(token), n)
-	case token == "a":
-		return alphaNumber(n, 'a')
-	case token == "A":
-		return alphaNumber(n, 'A')
-	case token == "i":
-		return toRomanLower(n)
-	case token == "I":
-		return toRomanUpper(n)
-	default:
-		return fmt.Sprintf("%d", n)
-	}
-}
-
-func allDigits(s string) bool {
-	for _, r := range s {
-		if !unicode.IsDigit(r) {
-			return false
-		}
-	}
-	return len(s) > 0
-}
-
-// alphaNumber converts 1→a, 2→b, ..., 26→z, 27→aa, etc.
-func alphaNumber(n int, base rune) string {
-	if n < 1 {
-		return string(base)
-	}
-	var result []rune
-	for n > 0 {
-		n--
-		result = append([]rune{rune(int(base) + n%26)}, result...)
-		n /= 26
-	}
-	return string(result)
-}
-
-// toRomanUpper converts n to uppercase Roman numerals.
-func toRomanUpper(n int) string {
-	if n <= 0 || n >= 4000 {
-		return fmt.Sprintf("%d", n)
-	}
-	values := []int{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
-	symbols := []string{"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"}
-	var sb strings.Builder
-	for i, v := range values {
-		for n >= v {
-			sb.WriteString(symbols[i])
-			n -= v
-		}
-	}
-	return sb.String()
-}
-
-// toRomanLower converts n to lowercase Roman numerals.
-func toRomanLower(n int) string {
-	return strings.ToLower(toRomanUpper(n))
-}
-
-// formatNumbers assembles numbers with a format string.
-func formatNumbers(numbers []int, format string) string {
-	if len(numbers) == 0 {
-		return ""
-	}
-
-	punctuation, tokens := tokenizeFormat(format)
-
-	// If no tokens found, use "1" as default.
-	if len(tokens) == 0 {
-		tokens = []string{"1"}
-		punctuation = []string{"", ""}
-	}
-
-	var sb strings.Builder
-	// Leading punctuation.
-	sb.WriteString(punctuation[0])
-
-	for i, n := range numbers {
-		if i > 0 {
-			// Separator between numbers.
-			sepIdx := i
-			if sepIdx >= len(punctuation) {
-				sepIdx = len(punctuation) - 2 // reuse last separator
-			}
-			if sepIdx < 1 {
-				sepIdx = 1
-			}
-			if sepIdx < len(punctuation) {
-				sb.WriteString(punctuation[sepIdx])
+// splitFormat splits the value of the format attribute into the format tokens
+// (letters and digits) and the separators before, between and after them. There
+// is one more separator than there are tokens.
+func splitFormat(format string) (separators, tokens []string) {
+	start, inToken := 0, false
+	for i, r := range format {
+		if isToken := unicode.IsLetter(r) || unicode.IsNumber(r); isToken != inToken {
+			if inToken {
+				tokens = append(tokens, format[start:i])
 			} else {
-				sb.WriteString(".")
+				separators = append(separators, format[start:i])
+			}
+			start, inToken = i, isToken
+		}
+	}
+	if inToken {
+		return append(separators, ""), append(tokens, format[start:])
+	}
+	return append(separators, format[start:]), tokens
+}
+
+// formatNumbers writes the numbers according to the value of the format
+// attribute, such as "1.1 ". A number that is nil is NaN.
+func formatNumbers(numbers []*big.Int, picture string, format goxpath.NumberFormat) string {
+	separators, tokens := splitFormat(picture)
+	if len(tokens) == 0 { // the only separator is prefix and suffix
+		tokens = []string{"1"}
+		separators = []string{picture, picture}
+	}
+	var sb strings.Builder
+	sb.WriteString(separators[0])
+	for i, n := range numbers {
+		token := min(i, len(tokens)-1)
+		if i > 0 {
+			if token == 0 {
+				sb.WriteByte('.')
+			} else {
+				sb.WriteString(separators[token])
 			}
 		}
-
-		// Pick token: use last available if index exceeds tokens.
-		tokIdx := i
-		if tokIdx >= len(tokens) {
-			tokIdx = len(tokens) - 1
+		if n == nil {
+			sb.WriteString("NaN")
+		} else {
+			sb.WriteString(format.Format(n, tokens[token]))
 		}
-		sb.WriteString(formatNumber(n, tokens[tokIdx]))
 	}
-
-	// Trailing punctuation.
-	if len(punctuation) > 0 {
-		sb.WriteString(punctuation[len(punctuation)-1])
-	}
-
+	sb.WriteString(separators[len(tokens)])
 	return sb.String()
 }

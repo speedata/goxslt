@@ -190,6 +190,10 @@ type AncestorQualifiedPattern struct {
 }
 
 func (p *AncestorQualifiedPattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
+	if ctx != nil && ctx.current == nil {
+		ctx.current = node
+		defer func() { ctx.current = nil }()
+	}
 	if !p.BasePattern.Matches(node, ctx) {
 		return false
 	}
@@ -223,24 +227,22 @@ type PredicatePattern struct {
 }
 
 func (p *PredicatePattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
+	if ctx != nil && ctx.current == nil {
+		ctx.current = node
+		defer func() { ctx.current = nil }()
+	}
 	if !p.BasePattern.Matches(node, ctx) {
 		return false
 	}
 	if p.PredicateExpr != "" {
 		// Handle numeric positional predicates: [N] means position()=N
 		// among siblings that match the base pattern.
-		if pos, err := strconv.Atoi(strings.TrimSpace(p.PredicateExpr)); err == nil {
-			if isItemPattern(p.BasePattern) {
-				return pos == 1 // the item is a sequence of its own
-			}
-			return positionAmongSiblings(node, p.BasePattern, ctx) == pos
+		if want, err := strconv.Atoi(strings.TrimSpace(p.PredicateExpr)); err == nil {
+			pos, _ := p.position(node, ctx)
+			return pos == want
 		}
-		if ctx != nil && ctx.XPathEval != nil {
-			result, err := ctx.XPathEval(p.PredicateExpr, node)
-			if err != nil {
-				return false
-			}
-			return result
+		if ctx != nil && ctx.xpath != nil {
+			return p.evaluate(node, ctx)
 		}
 	}
 	if p.PredicateFunc != nil {
@@ -249,13 +251,51 @@ func (p *PredicatePattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {
 	return true
 }
 
-// positionAmongSiblings returns the 1-based position of node among its
-// parent's children (for an attribute: the attributes of the element) that
-// match the given pattern.
-func positionAmongSiblings(node goxml.XMLNode, base Pattern, ctx *MatchContext) int {
+// evaluate evaluates the predicate. An error means that the node does not
+// match.
+func (p *PredicatePattern) evaluate(node goxml.XMLNode, ctx *MatchContext) bool {
+	xpCtx, current := ctx.xpath.Ctx, ctx.current
+	oldPos, oldSize := xpCtx.Pos, xpCtx.Size()
+	defer func() {
+		ctx.current = current
+		xpCtx.Pos = oldPos
+		xpCtx.SetSize(oldSize)
+	}()
+	// The position takes time, few predicates need it.
+	pos, size := 1, 1
+	hasPosition := strings.Contains(p.PredicateExpr, "position") || strings.Contains(p.PredicateExpr, "last")
+	if hasPosition {
+		pos, size = p.position(node, ctx)
+	}
+	xpCtx.Pos = pos
+	xpCtx.SetSize(size)
+	xpCtx.SetContextSequence(goxpath.Sequence{node})
+	xpCtx.SetCurrentItem(current)
+	ctx.current = nil // the predicate can call functions that match other patterns
+	result, err := ctx.xpath.Evaluate(p.PredicateExpr)
+	if err != nil {
+		return false
+	}
+	if len(result) == 1 {
+		if want, ok := goxpath.ToFloat64(result[0]); ok {
+			if !hasPosition {
+				ctx.current = current
+				pos, _ = p.position(node, ctx)
+			}
+			return float64(pos) == want
+		}
+	}
+	matches, err := goxpath.BooleanValue(result)
+	return err == nil && matches
+}
+
+// position returns the position of node among the children of its parent (for
+// an attribute: the attributes of the element) that match the base pattern, and
+// their number.
+func (p *PredicatePattern) position(node goxml.XMLNode, ctx *MatchContext) (pos, size int) {
 	parent := node.GetParent()
-	if parent == nil {
-		return 1
+	if parent == nil || isItemPattern(p.BasePattern) {
+		return 1, 1 // the item is a sequence of its own
 	}
 	siblings := parent.Children()
 	if elt, ok := parent.(*goxml.Element); ok {
@@ -267,16 +307,15 @@ func positionAmongSiblings(node goxml.XMLNode, base Pattern, ctx *MatchContext) 
 		}
 	}
 	nodeID := node.GetID()
-	pos := 0
 	for _, sibling := range siblings {
-		if base.Matches(sibling, ctx) {
-			pos++
+		if p.BasePattern.Matches(sibling, ctx) {
+			size++
 			if sibling.GetID() == nodeID {
-				return pos
+				pos = size
 			}
 		}
 	}
-	return 0
+	return pos, size
 }
 
 func (p *PredicatePattern) Fingerprint() string       { return p.BasePattern.Fingerprint() }

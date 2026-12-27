@@ -62,9 +62,9 @@ type Pattern interface {
 // resolution etc.). Can be extended to wrap a goxpath.Context.
 type MatchContext struct {
 	Namespaces        map[string]string
-	XPathEval         func(expr string, node goxml.XMLNode) (bool, error)
 	XPathEvalSequence func(expr string, node goxml.XMLNode) ([]any, error)
-	xpath             *goxpath.Parser // used by XPathEval, nil outside of a transformation
+	xpath             *goxpath.Parser // evaluates the predicates, nil outside of a transformation
+	current           goxml.XMLNode   // node that is matched against the whole pattern: current() in predicates
 	KeyLookup         func(keyName, valueExpr string) []goxml.XMLNode
 }
 
