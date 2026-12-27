@@ -1,6 +1,7 @@
 package goxslt
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,8 @@ type w3cOutcome struct {
 	serialized string
 	serErr     error
 	secondary  map[string]*w3cOutcome // by href
+
+	namespaces map[string]string // declared by the assertions being evaluated, by prefix
 }
 
 // setResult stores the result of a transformation.
@@ -47,6 +50,16 @@ func (o *w3cOutcome) setDocument(doc *goxml.XMLDocument, items goxpath.Sequence,
 
 // check evaluates an assertion of the catalog. Error codes are not compared.
 func (o *w3cOutcome) check(a w3cAssertion) (bool, string) {
+	defer func(outer map[string]string) { o.namespaces = outer }(o.namespaces)
+	for _, attr := range a.Attrs {
+		if attr.Name.Space == "xmlns" {
+			o.namespaces = maps.Clone(o.namespaces)
+			if o.namespaces == nil {
+				o.namespaces = make(map[string]string)
+			}
+			o.namespaces[attr.Name.Local] = attr.Value
+		}
+	}
 	kind := a.XMLName.Local
 	switch kind {
 	case "result", "all-of":
@@ -86,6 +99,7 @@ func (o *w3cOutcome) check(a w3cAssertion) (bool, string) {
 		if so == nil {
 			return false, "no result document " + a.URI
 		}
+		so.namespaces = o.namespaces
 		for _, child := range a.Children {
 			if ok, reason := so.check(child); !ok {
 				return false, a.URI + ": " + reason
@@ -99,7 +113,7 @@ func (o *w3cOutcome) check(a w3cAssertion) (bool, string) {
 		}
 		return w3cXMLEqual(o.tree, expected, a, w3cWhitespaceInsensitive[o.name]), "xml mismatch"
 	case "assert":
-		return w3cCheckAssert(a.Text, o.doc)
+		return w3cCheckAssert(a.Text, o.doc, o.namespaces)
 	case "assert-string-value":
 		got, expected := strings.TrimSpace(o.doc.Stringvalue()), strings.TrimSpace(a.Text)
 		if a.Normalize == "yes" {
@@ -139,10 +153,11 @@ func w3cErrText(err error) string {
 	return err.Error()
 }
 
-func w3cCheckAssert(xpath string, doc *goxml.XMLDocument) (bool, string) {
+func w3cCheckAssert(xpath string, doc *goxml.XMLDocument, namespaces map[string]string) (bool, string) {
 	np := &goxpath.Parser{Ctx: goxpath.NewContext(doc)}
 	np.Ctx.SetContextSequence(goxpath.Sequence{doc})
 	np.Ctx.Namespaces["j"] = "http://www.w3.org/2005/xpath-functions"
+	maps.Copy(np.Ctx.Namespaces, namespaces)
 	np.SetVariable("result", goxpath.Sequence{doc})
 	seq, err := np.Evaluate(xpath)
 	if err != nil {

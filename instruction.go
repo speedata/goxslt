@@ -163,7 +163,8 @@ type XSLApplyImports struct {
 }
 
 // XSLSequence evaluates an XPath expression and adds items to the current
-// sequence constructor. Corresponds to <xsl:sequence select="..."/>.
+// sequence constructor. Corresponds to <xsl:sequence select="..."/>. An
+// xsl:sequence with content is compiled to an XSLSequenceConstructor.
 type XSLSequence struct {
 	Select string
 }

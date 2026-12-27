@@ -117,7 +117,7 @@ func init() {
 			case "xsl:supports-streaming":
 				return goxpath.Sequence{"no"}, nil
 			case "xsl:supports-dynamic-evaluation":
-				return goxpath.Sequence{"no"}, nil
+				return goxpath.Sequence{"yes"}, nil
 			case "xsl:xpath-version":
 				return goxpath.Sequence{"3.1"}, nil
 			case "xsl:xsd-version":
@@ -153,7 +153,7 @@ func init() {
 			switch local {
 			case "apply-imports", "apply-templates", "attribute", "attribute-set",
 				"break", "call-template", "choose",
-				"copy", "copy-of", "element", "fallback", "for-each",
+				"copy", "copy-of", "element", "evaluate", "fallback", "for-each",
 				"for-each-group", "if", "iterate", "message", "namespace",
 				"next-iteration", "next-match", "on-completion", "perform-sort",
 				"number", "otherwise", "param", "processing-instruction",
@@ -246,6 +246,8 @@ type TransformContext struct {
 	globals            map[string]*globalVar             // global variables and params by name (globals.go)
 	globalCtx          *goxpath.Context                  // initial XPath context, for the evaluation of globals
 	params             map[string]goxpath.Sequence       // TransformOptions.Parameters
+	evaluated          map[string]*goxpath.Expression    // parsed target expressions of xsl:evaluate
+	privateFunctions   map[*goxpath.Function]bool        // stylesheet functions that xsl:evaluate must not call
 	lastAtomic         map[goxml.Appender]atomicMark     // per node-content output: shape after its last atomic value
 }
 
@@ -490,8 +492,9 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	}
 
 	// Register stylesheet functions with the XPath evaluator.
+	tc.privateFunctions = make(map[*goxpath.Function]bool)
 	for _, fdef := range ss.Functions {
-		tc.XPath.Ctx.RegisterFunction(&goxpath.Function{
+		f := &goxpath.Function{
 			Name:      fdef.LocalName,
 			Namespace: fdef.Namespace,
 			MinArg:    len(fdef.Params),
@@ -550,7 +553,11 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 
 				return seq, nil
 			},
-		})
+		}
+		tc.XPath.Ctx.RegisterFunction(f)
+		if !fdef.Public {
+			tc.privateFunctions[f] = true
+		}
 	}
 
 	// The declarations can use everything that is set up above, such as
@@ -1889,6 +1896,13 @@ func (instr *XSLNamespace) Execute(ctx *TransformContext) error {
 	if elt, ok := ctx.output().(*goxml.Element); ok {
 		if elt.Namespaces == nil {
 			elt.Namespaces = make(map[string]string)
+		}
+		// The default namespace must not change the name of the element.
+		if own := elt.Namespaces[""]; prefix == "" && elt.Prefix == "" && own != uri {
+			if own == "" {
+				return fmt.Errorf("XTDE0440: xsl:namespace declares the default namespace '%s' for the element %s, which is in no namespace", uri, elt.Name)
+			}
+			return fmt.Errorf("XTDE0430: xsl:namespace declares the default namespace '%s' for the element %s in the namespace '%s'", uri, elt.Name, own)
 		}
 		elt.Namespaces[prefix] = uri
 	} else {

@@ -890,6 +890,7 @@ type w3cAssertion struct {
 	IgnorePrefixes string         `xml:"ignore-prefixes,attr"`
 	Normalize      string         `xml:"normalize-space,attr"`
 	URI            string         `xml:"uri,attr"`
+	Attrs          []xml.Attr     `xml:",any,attr"` // others, such as xmlns:h
 	Text           string         `xml:",chardata"`
 	Children       []w3cAssertion `xml:",any"`
 }

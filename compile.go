@@ -563,6 +563,7 @@ type FunctionDef struct {
 	Params    []TemplateParam // positional parameters
 	Body      *TemplateBody   // compiled body
 	As        *SequenceType   // optional return type declaration
+	Public    bool            // visibility="public" or "final": xsl:evaluate can call it
 }
 
 // Stylesheet holds the compiled XSLT stylesheet.
@@ -913,10 +914,23 @@ func compileXSLInstruction(elt *goxml.Element, expandText bool, namespaces map[s
 
 	case "sequence":
 		sel := attrValue(elt, "select")
-		if sel == "" {
-			return nil, fmt.Errorf("XSLT: xsl:sequence missing select attribute (line %d)", elt.Line)
+		children, err := compileChildren(elt, expandText, namespaces)
+		if err != nil {
+			return nil, err
+		}
+		if !hasAttr(elt, "select") {
+			return &XSLSequenceConstructor{Children: children}, nil
+		}
+		if len(children) > 0 {
+			return nil, fmt.Errorf("XTSE3185: xsl:sequence must not have both a select attribute and content (line %d)", elt.Line)
+		}
+		if strings.TrimSpace(sel) == "" {
+			return nil, fmt.Errorf("XPST0003: the select attribute of xsl:sequence is empty (line %d)", elt.Line)
 		}
 		return &XSLSequence{Select: sel}, nil
+
+	case "evaluate":
+		return compileEvaluate(elt, expandText, namespaces)
 
 	case "element":
 		return compileElement(elt, expandText, namespaces)
@@ -1606,6 +1620,15 @@ func (cc *compileContext) compileFunction(elt *goxml.Element) error {
 		return err
 	}
 
+	public := false
+	switch v := strings.TrimSpace(attrValue(elt, "visibility")); v {
+	case "public", "final":
+		public = true
+	case "", "private", "abstract":
+	default:
+		return fmt.Errorf("XTSE0020: xsl:function visibility='%s' is not public, private, final or abstract (line %d)", v, elt.Line)
+	}
+
 	// Functions with different numbers of parameters are different functions.
 	cc.ss.Functions[fmt.Sprintf("%s %s#%d", ns, localName, len(body.Params))] = &FunctionDef{
 		Namespace: ns,
@@ -1613,6 +1636,7 @@ func (cc *compileContext) compileFunction(elt *goxml.Element) error {
 		Params:    body.Params,
 		Body:      body,
 		As:        asType,
+		Public:    public,
 	}
 	return nil
 }
@@ -2274,6 +2298,16 @@ func attrValue(elt *goxml.Element, name string) string {
 	return ""
 }
 
+// hasAttr reports whether elt has the attribute name in no namespace.
+func hasAttr(elt *goxml.Element, name string) bool {
+	for _, attr := range elt.Attributes() {
+		if attr.Name == name && attr.Namespace == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // booleanAttr returns the effective value of an XSLT attribute whose permitted
 // values are the xs:boolean lexical forms yes|no|true|false|1|0, or def if the
 // attribute is absent. Leading and trailing whitespace is stripped (XSLT 3.0
@@ -2315,10 +2349,28 @@ func expandQName(name string, namespaces map[string]string) string {
 		prefix := before
 		local := after
 		if ns, ok := namespaces[prefix]; ok {
-			return "{" + ns + "}" + local
+			return clarkName(ns, local)
 		}
 	}
 	return name
+}
+
+// expandVariableName is like expandQName for the EQName of a variable or
+// parameter, which can also have the form Q{uri}local.
+func expandVariableName(name string, namespaces map[string]string) string {
+	name = strings.TrimSpace(name)
+	if strings.HasPrefix(name, "Q{") {
+		return strings.TrimPrefix(name[1:], "{}")
+	}
+	return expandQName(name, namespaces)
+}
+
+// clarkName returns {uri}local, or local for a name in no namespace.
+func clarkName(uri, local string) string {
+	if uri == "" {
+		return local
+	}
+	return "{" + uri + "}" + local
 }
 
 // compileElement compiles an xsl:element instruction.
@@ -2356,11 +2408,11 @@ func compileElement(elt *goxml.Element, expandText bool, namespaces map[string]s
 
 // compileNamespace compiles an xsl:namespace instruction.
 func compileNamespace(elt *goxml.Element, expandText bool, namespaces map[string]string) (*XSLNamespace, error) {
-	nameStr := attrValue(elt, "name")
-	if nameStr == "" {
-		return nil, fmt.Errorf("XSLT: xsl:namespace missing name attribute (line %d)", elt.Line)
+	if !hasAttr(elt, "name") {
+		return nil, fmt.Errorf("XTSE0010: xsl:namespace missing name attribute (line %d)", elt.Line)
 	}
-	nameAVT, err := parseAVT(nameStr)
+	// The name is empty for the default namespace.
+	nameAVT, err := parseAVT(attrValue(elt, "name"))
 	if err != nil {
 		return nil, fmt.Errorf("XSLT: error parsing name AVT in xsl:namespace: %w", err)
 	}

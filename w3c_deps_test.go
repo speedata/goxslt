@@ -39,7 +39,7 @@ var w3cFeatures = map[string]bool{
 	"built_in_derived_types":                true,
 	"disabling_output_escaping":             false,
 	"dtd":                                   false,
-	"dynamic_evaluation":                    false,
+	"dynamic_evaluation":                    true,
 	"higher_order_functions":                true,
 	"namespace_axis":                        false,
 	"schema_aware":                          false,

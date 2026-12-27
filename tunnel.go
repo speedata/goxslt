@@ -23,11 +23,7 @@ func tunnelName(elt *goxml.Element) (string, error) {
 	if err != nil || !tunnel {
 		return "", err
 	}
-	name := strings.TrimSpace(attrValue(elt, "name"))
-	if strings.HasPrefix(name, "Q{") {
-		return strings.TrimPrefix(name[1:], "{}"), nil
-	}
-	return expandQName(name, elt.Namespaces), nil
+	return expandVariableName(attrValue(elt, "name"), elt.Namespaces), nil
 }
 
 // rejectTunnelParams reports a tunnel parameter where only templates may

@@ -60,7 +60,12 @@ func (s staticScope) enter(ctx *goxpath.Context) func() {
 
 // xpathNamespaces returns the namespaces for the XPath expressions of elt.
 func xpathNamespaces(elt *goxml.Element) map[string]string {
-	namespaces := patternNamespaces(elt)
+	return withPredefinedNamespaces(patternNamespaces(elt))
+}
+
+// withPredefinedNamespaces adds the prefixes that are known without a
+// declaration to namespaces and returns it.
+func withPredefinedNamespaces(namespaces map[string]string) map[string]string {
 	for prefix, uri := range predefinedNamespaces {
 		if _, ok := namespaces[prefix]; !ok {
 			namespaces[prefix] = uri
