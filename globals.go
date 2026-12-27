@@ -90,9 +90,9 @@ func (tc *TransformContext) evalGlobal(decl GlobalDecl) (goxpath.Sequence, error
 	return value, nil
 }
 
-// enterGlobalScope starts a variable scope for a declaration that is evaluated
-// in the middle of a template: only the global variables are visible. The
-// returned function restores the previous scope.
+// enterGlobalScope starts a variable scope for a template, a function or another
+// declaration that is evaluated in the middle of a template: only the global
+// variables are visible. The returned function restores the previous scope.
 func (tc *TransformContext) enterGlobalScope() func() {
 	origCtx := tc.XPath.Ctx
 	tc.XPath.Ctx = goxpath.CopyContext(origCtx)

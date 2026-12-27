@@ -648,6 +648,8 @@ func (tc *TransformContext) applyTemplates(mode *Mode, items goxpath.Sequence, p
 	if tc.recursionDepth > maxRecursionDepth {
 		return fmt.Errorf("XTDE0560: template recursion depth exceeds %d", maxRecursionDepth)
 	}
+	// Neither the patterns nor the templates see the local variables.
+	defer tc.enterGlobalScope()()
 	for i, item := range items {
 		if err := tc.applyTemplate(mode, item, i+1, len(items), paramValues); err != nil {
 			return err
@@ -673,7 +675,7 @@ func (tc *TransformContext) applyTemplate(mode *Mode, item goxpath.Item, pos, si
 		return tc.processBuiltIn(mode, item, paramValues)
 	}
 
-	// Create isolated variable scope and set parameters.
+	// Set the parameters in a scope of their own.
 	origCtx, prevRule := tc.XPath.Ctx, tc.CurrentRule
 	tc.XPath.Ctx = goxpath.CopyContext(origCtx)
 	defer func() { tc.XPath.Ctx, tc.CurrentRule = origCtx, prevRule }()
@@ -706,6 +708,7 @@ func (tc *TransformContext) currentItem() goxpath.Item {
 // bestRule returns the best rule of the current mode among the eligible ones
 // that match the context item, or nil.
 func (tc *TransformContext) bestRule(eligible func(*Rule) bool) *Rule {
+	defer tc.enterGlobalScope()()
 	if item := tc.CurrentItem; item != nil {
 		return tc.CurrentMode.bestItemRule(func(r *Rule) bool {
 			return eligible(r) && tc.ruleMatchesItem(r, item)
@@ -962,10 +965,7 @@ func (ctx *TransformContext) applyRule(rule *Rule, withParams []XSLWithParam) er
 		return fmt.Errorf("XTDE0560: template recursion depth exceeds %d", maxRecursionDepth)
 	}
 
-	// Create isolated variable scope.
-	origCtx := ctx.XPath.Ctx
-	ctx.XPath.Ctx = goxpath.CopyContext(origCtx)
-	defer func() { ctx.XPath.Ctx = origCtx }()
+	defer ctx.enterGlobalScope()()
 	if err := ctx.bindTemplateParams(rule.Template, paramValues); err != nil {
 		return err
 	}
@@ -2071,22 +2071,13 @@ func (instr *XSLCallTemplate) Execute(ctx *TransformContext) error {
 	}
 	defer ctx.enterTemplate(tunnel)()
 
-	// Create isolated variable scope.
-	origCtx := ctx.XPath.Ctx
-	newCtx := goxpath.CopyContext(origCtx)
-	ctx.XPath.Ctx = newCtx
+	defer ctx.enterGlobalScope()()
 
 	// Set template parameters: with-param overrides, then defaults.
 	if err := ctx.bindTemplateParams(tmpl, paramValues); err != nil {
-		ctx.XPath.Ctx = origCtx
 		return err
 	}
-
-	err = ctx.ExecuteTemplate(tmpl)
-
-	// Restore original context.
-	ctx.XPath.Ctx = origCtx
-	return err
+	return ctx.ExecuteTemplate(tmpl)
 }
 
 // asciiCaseOrderCollation implements goxpath.Collation by comparing strings
