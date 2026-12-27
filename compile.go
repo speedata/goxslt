@@ -2005,8 +2005,11 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 			return &WildcardTest{Kind: NodeElement}, nil
 		}
 		// element(name) or element(ns:name) — ignore optional type annotation after comma
-		if idx := strings.Index(inner, ","); idx >= 0 {
-			inner = strings.TrimSpace(inner[:idx])
+		if name, typeName, ok := strings.Cut(inner, ","); ok {
+			if err := checkTypePrefix(strings.TrimSpace(typeName), namespaces); err != nil {
+				return nil, err
+			}
+			inner = strings.TrimSpace(name)
 		}
 		return parseNameTest(inner, NodeElement, namespaces)
 	}
@@ -2017,8 +2020,11 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 		if inner == "" || inner == "*" {
 			return &WildcardTest{Kind: NodeAttribute}, nil
 		}
-		if idx := strings.Index(inner, ","); idx >= 0 {
-			inner = strings.TrimSpace(inner[:idx])
+		if name, typeName, ok := strings.Cut(inner, ","); ok {
+			if err := checkTypePrefix(strings.TrimSpace(typeName), namespaces); err != nil {
+				return nil, err
+			}
+			inner = strings.TrimSpace(name)
 		}
 		return parseNameTest(inner, NodeAttribute, namespaces)
 	}
@@ -2031,6 +2037,9 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 		}
 		// document-node(element(...)) or document-node(schema-element(...))
 		// For now, match any document node (schema-aware matching not supported).
+		if _, err := parseKindTest(s, namespaces); err != nil {
+			return nil, err
+		}
 		return &NodeKindTest{Kind: NodeDocument}, nil
 	}
 

@@ -155,6 +155,19 @@ func (st *SequenceType) setAtomicType(name string, namespaces map[string]string)
 	return nil
 }
 
+// checkTypePrefix reports an undeclared prefix in the type name of element() or
+// attribute(). The type itself can be unknown.
+func checkTypePrefix(name string, namespaces map[string]string) error {
+	prefix, _, ok := strings.Cut(name, ":")
+	if !ok || strings.HasPrefix(name, "Q{") || prefix == "xs" {
+		return nil
+	}
+	if _, ok := namespaces[prefix]; !ok {
+		return fmt.Errorf("XTSE0280: undeclared namespace prefix %q in type %s", prefix, name)
+	}
+	return nil
+}
+
 // parseKindTest parses a kind test other than schema-element() and
 // schema-attribute(). It returns nil if s is not a kind test. Unlike in a match
 // pattern, node() includes document nodes and attributes.
@@ -243,6 +256,9 @@ func parseNameAndType(arg string, kind NodeKind, namespaces map[string]string, u
 		typeName = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(typeName), "?"))
 		if typeName == "" {
 			return nil, fmt.Errorf("XPST0003: type name expected in kind test")
+		}
+		if err := checkTypePrefix(typeName, namespaces); err != nil {
+			return nil, err
 		}
 		if !slices.Contains(untyped, typeName[strings.LastIndexAny(typeName, ":}")+1:]) {
 			return func(goxml.XMLNode) bool { return false }, nil
