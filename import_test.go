@@ -15,6 +15,16 @@ const xslHead = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999
 // $DIR in the contents stands for the directory.
 func transformFiles(t *testing.T, files map[string]string, input string) string {
 	t.Helper()
+	got, err := transformFilesError(t, files, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// transformFilesError is like transformFiles for tests that expect an error.
+func transformFilesError(t *testing.T, files map[string]string, input string) (string, error) {
+	t.Helper()
 	dir := t.TempDir()
 	for name, content := range files {
 		path := filepath.Join(dir, name)
@@ -27,7 +37,7 @@ func transformFiles(t *testing.T, files map[string]string, input string) string 
 	}
 	ss, err := CompileFile(filepath.Join(dir, "main.xsl"))
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	doc, err := goxml.Parse(strings.NewReader(input))
 	if err != nil {
@@ -35,9 +45,9 @@ func transformFiles(t *testing.T, files map[string]string, input string) string 
 	}
 	res, err := Transform(ss, doc)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
-	return SerializeResult(res.Document)
+	return SerializeResult(res.Document), nil
 }
 
 // TestNestedImportPrecedence checks that a stylesheet has a higher precedence

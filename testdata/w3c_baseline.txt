@@ -3950,9 +3950,12 @@ misc/error/error-XPST0003n
 misc/error/error-XPST0003p
 misc/error/error-XPST0003q
 misc/error/error-XPST0003r
+misc/error/error-XPST00081b
 misc/error/error-XPST0017a
 misc/error/error-XPST0017b
 misc/error/error-XPST0081a
+misc/error/error-XPST0081c
+misc/error/error-XPST0081d
 misc/error/error-XPTY0004a
 misc/error/error-XPTY0019a
 misc/error/error-XPTY0020a

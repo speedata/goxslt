@@ -1,10 +1,12 @@
 package goxslt
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 
 	"github.com/speedata/goxml"
+	"github.com/speedata/goxpath"
 )
 
 // --------------------------------------------------------------------------
@@ -360,6 +362,26 @@ func (p *KeyPattern) DefaultPriority() float64  { return 0.5 }
 type XPathPattern struct {
 	Expr       string
 	Namespaces map[string]string
+}
+
+func newXPathPattern(expr string, namespaces map[string]string) (Pattern, error) {
+	if err := checkPatternPrefixes(expr, namespaces); err != nil {
+		return nil, err
+	}
+	return &XPathPattern{Expr: expr, Namespaces: namespaces}, nil
+}
+
+// checkPatternPrefixes raises XPST0081 for an undeclared prefix in a name test
+// of an XPath expression in a pattern. This has to happen at compile time: when
+// a pattern is matched, an error only means that the node does not match.
+func checkPatternPrefixes(expr string, namespaces map[string]string) error {
+	known := maps.Clone(predefinedNamespaces)
+	maps.Copy(known, namespaces)
+	err := goxpath.CheckNameTests(expr, known)
+	if code, _ := goxpath.XPathErrorCode(err); code == "XPST0081" {
+		return err
+	}
+	return nil
 }
 
 func (p *XPathPattern) Matches(node goxml.XMLNode, ctx *MatchContext) bool {

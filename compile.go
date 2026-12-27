@@ -1796,10 +1796,10 @@ func parseMatchPattern(s string, namespaces map[string]string) (Pattern, error) 
 
 	// "except" and "intersect" patterns (XSLT 3.0): delegate to XPath-based matching.
 	if parts := splitTopLevelKeyword(s, "except"); len(parts) > 1 {
-		return &XPathPattern{Expr: "(" + s + ")", Namespaces: namespaces}, nil
+		return newXPathPattern("("+s+")", namespaces)
 	}
 	if parts := splitTopLevelKeyword(s, "intersect"); len(parts) > 1 {
-		return &XPathPattern{Expr: "(" + s + ")", Namespaces: namespaces}, nil
+		return newXPathPattern("("+s+")", namespaces)
 	}
 
 	// Document root: "/"
@@ -1810,7 +1810,7 @@ func parseMatchPattern(s string, namespaces map[string]string) (Pattern, error) 
 	// A pattern with an axis other than child and attribute outside of the
 	// predicates: by definition, a node matches if it is in root(.)//(P).
 	if hasOtherAxis(s) {
-		return &XPathPattern{Expr: "root(.)//(" + s + ")", Namespaces: namespaces}, nil
+		return newXPathPattern("root(.)//("+s+")", namespaces)
 	}
 
 	// Path pattern: "a/b" or "a//b" (predicate-aware check).
@@ -1893,6 +1893,9 @@ func parseSimplePattern(s string, namespaces map[string]string) (Pattern, error)
 
 	// Wrap in PredicatePattern for each predicate (innermost first).
 	for _, pred := range predicates {
+		if err := checkPatternPrefixes(pred, namespaces); err != nil {
+			return nil, err
+		}
 		pat = &PredicatePattern{
 			BasePattern:   pat,
 			PredicateExpr: pred,
@@ -1977,22 +1980,22 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 
 	// id() pattern: id('value') — match node by ID
 	if strings.HasPrefix(s, "id(") {
-		return &XPathPattern{Expr: s, Namespaces: namespaces}, nil
+		return newXPathPattern(s, namespaces)
 	}
 
 	// element-with-id() pattern
 	if strings.HasPrefix(s, "element-with-id(") {
-		return &XPathPattern{Expr: s, Namespaces: namespaces}, nil
+		return newXPathPattern(s, namespaces)
 	}
 
 	// doc() / document() pattern — function-based match
 	if strings.HasPrefix(s, "doc(") || strings.HasPrefix(s, "document(") {
-		return &XPathPattern{Expr: s, Namespaces: namespaces}, nil
+		return newXPathPattern(s, namespaces)
 	}
 
 	// root() pattern
 	if strings.HasPrefix(s, "root(") {
-		return &XPathPattern{Expr: s, Namespaces: namespaces}, nil
+		return newXPathPattern(s, namespaces)
 	}
 
 	// element() / element(*) / element(name) pattern
@@ -2047,7 +2050,7 @@ func parseBasePattern(s string, namespaces map[string]string) (Pattern, error) {
 
 	// Variable reference pattern: $var — matches if node is in the variable's value (XSLT 3.0).
 	if strings.HasPrefix(s, "$") {
-		return &XPathPattern{Expr: s, Namespaces: namespaces}, nil
+		return newXPathPattern(s, namespaces)
 	}
 
 	// Keywords used as element names: "and", "or", "union", etc.
@@ -2716,6 +2719,9 @@ func parseKeyPattern(s string, namespaces map[string]string) (*KeyPattern, error
 
 	// Second argument: value expression (kept as-is for runtime evaluation)
 	valueExpr := strings.TrimSpace(args[1])
+	if err := checkPatternPrefixes(valueExpr, namespaces); err != nil {
+		return nil, err
+	}
 
 	return &KeyPattern{
 		KeyName:   expandedName,
