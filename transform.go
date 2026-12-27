@@ -454,6 +454,10 @@ func TransformWithOptions(ss *Stylesheet, sourceDoc *goxml.XMLDocument, opts Tra
 	// so that function prefixes can be resolved.
 	maps.Copy(xp.Ctx.Namespaces, ss.Namespaces)
 
+	for name, df := range ss.decimalFormats {
+		xp.Ctx.SetDecimalFormat(name, df)
+	}
+
 	tc.keyIndexCache = make(map[string]*keyIndex)
 	tc.documentCache = make(map[string]*goxml.XMLDocument)
 	tc.registerKeyFunction(ss)

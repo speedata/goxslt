@@ -100,6 +100,8 @@ type compileContext struct {
 	attrSetRefs  []attrSetRef               // use-attribute-sets references, checked at the end
 	modules      []*goxml.Element           // root elements of the modules, for checkCallParams
 	importsFrom  int                        // lowest precedence that a module imported by the current one can have
+
+	decimalFormats map[string]*decimalFormatDecl // xsl:decimal-format declarations by key, see decimalFormatKey
 }
 
 // CompileOptions configures the compilation of a stylesheet.
@@ -170,6 +172,9 @@ func compile(xsltDoc *goxml.XMLDocument, absPath string, opts CompileOptions) (*
 		return nil, err
 	}
 	if err := cc.checkCallParams(); err != nil {
+		return nil, err
+	}
+	if err := cc.finishDecimalFormats(); err != nil {
 		return nil, err
 	}
 	finalizeStylesheet(ss)
@@ -363,6 +368,10 @@ func (cc *compileContext) compileStylesheet(xsltDoc *goxml.XMLDocument) error {
 			}
 		case "output":
 			cc.compileOutput(elt)
+		case "decimal-format":
+			if err := cc.compileDecimalFormat(elt); err != nil {
+				return err
+			}
 		case "function":
 			if err := cc.compileFunction(elt); err != nil {
 				return err
@@ -562,6 +571,8 @@ type Stylesheet struct {
 	staticParams     map[string]goxpath.Sequence // CompileOptions.StaticParameters
 	AttributeSets    map[string]*AttributeSet    // xsl:attribute-set declarations by expanded name
 	SpaceRules       []spaceRule                 // xsl:strip-space and xsl:preserve-space in declaration order
+
+	decimalFormats map[string]*goxpath.DecimalFormat // by key, see decimalFormatKey
 }
 
 // GlobalDecl represents a top-level parameter or variable in declaration order.
