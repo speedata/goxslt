@@ -875,13 +875,16 @@ decl/function/function-0602
 decl/function/function-0701
 decl/function/function-0901
 decl/function/function-1001
+decl/function/function-1002
 decl/function/function-1003
 decl/function/function-1004
+decl/function/function-1005
 decl/function/function-1007
 decl/function/function-1009
 decl/function/function-1011
 decl/function/function-1012
 decl/function/function-1013
+decl/function/function-1014
 decl/function/function-1015
 decl/function/function-1017
 decl/function/function-1018
@@ -897,6 +900,7 @@ decl/function/function-1034
 decl/function/function-1035
 decl/function/function-1101
 decl/function/function-1201
+decl/function/function-1301
 decl/function/function-1401
 decl/function/function-1501
 decl/function/function-1601
@@ -989,6 +993,7 @@ decl/package/package-015
 decl/package/package-021err
 decl/package/package-022err
 decl/package/package-200
+decl/param/param-0101
 decl/param/param-0102
 decl/param/param-0103
 decl/param/param-0104
@@ -1004,6 +1009,7 @@ decl/param/param-0116
 decl/param/param-0117
 decl/param/param-0118
 decl/param/param-0119
+decl/param/param-0120
 decl/param/param-0201
 decl/param/param-0401
 decl/param/param-0402
@@ -1458,10 +1464,15 @@ expr/for/for-002
 expr/for/for-003
 expr/for/for-004
 expr/higher-order-functions/higher-order-functions-001
+expr/higher-order-functions/higher-order-functions-002
 expr/higher-order-functions/higher-order-functions-003
 expr/higher-order-functions/higher-order-functions-004
 expr/higher-order-functions/higher-order-functions-005
 expr/higher-order-functions/higher-order-functions-006
+expr/higher-order-functions/higher-order-functions-008
+expr/higher-order-functions/higher-order-functions-009
+expr/higher-order-functions/higher-order-functions-010
+expr/higher-order-functions/higher-order-functions-011
 expr/higher-order-functions/higher-order-functions-012
 expr/higher-order-functions/higher-order-functions-013
 expr/higher-order-functions/higher-order-functions-014
@@ -1487,6 +1498,7 @@ expr/higher-order-functions/higher-order-functions-036
 expr/higher-order-functions/higher-order-functions-037
 expr/higher-order-functions/higher-order-functions-038
 expr/higher-order-functions/higher-order-functions-039
+expr/higher-order-functions/higher-order-functions-040
 expr/higher-order-functions/higher-order-functions-041
 expr/higher-order-functions/higher-order-functions-042
 expr/higher-order-functions/higher-order-functions-043
@@ -1501,7 +1513,6 @@ expr/higher-order-functions/higher-order-functions-051
 expr/higher-order-functions/higher-order-functions-053
 expr/higher-order-functions/higher-order-functions-054
 expr/higher-order-functions/higher-order-functions-055
-expr/higher-order-functions/higher-order-functions-057
 expr/higher-order-functions/higher-order-functions-058
 expr/higher-order-functions/higher-order-functions-059
 expr/higher-order-functions/higher-order-functions-062
@@ -1513,6 +1524,7 @@ expr/higher-order-functions/higher-order-functions-070
 expr/higher-order-functions/higher-order-functions-073
 expr/higher-order-functions/higher-order-functions-074
 expr/higher-order-functions/higher-order-functions-075
+expr/higher-order-functions/higher-order-functions-076
 expr/math/math-0101
 expr/math/math-0102
 expr/math/math-0103
@@ -1971,6 +1983,9 @@ fn/format-number/format-number-067
 fn/function-available/function-available-0204
 fn/function-available/function-available-0801
 fn/function-available/function-available-1006
+fn/function-available/function-available-1008
+fn/function-available/function-available-1010
+fn/function-available/function-available-1015
 fn/function-available/function-available-1016
 fn/function-lookup/function-lookup-001
 fn/function-lookup/function-lookup-002
@@ -2244,6 +2259,7 @@ fn/position/position-1703
 fn/position/position-1901
 fn/position/position-2001
 fn/position/position-2101
+fn/position/position-2201
 fn/position/position-2301
 fn/position/position-2401
 fn/position/position-2402
@@ -3563,6 +3579,9 @@ misc/error/error-0600a
 misc/error/error-0610b
 misc/error/error-0610d
 misc/error/error-0640b
+misc/error/error-0640c
+misc/error/error-0640d
+misc/error/error-0640h
 misc/error/error-0640i
 misc/error/error-0640j
 misc/error/error-0640k
@@ -5063,6 +5082,7 @@ type/arrays/arrays-302
 type/arrays/arrays-303
 type/arrays/arrays-304
 type/arrays/arrays-305
+type/arrays/arrays-306
 type/arrays/square-array-001
 type/arrays/square-array-003
 type/arrays/square-array-012
