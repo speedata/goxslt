@@ -1,5 +1,7 @@
-github.com/speedata/goxml v1.0.14 h1:Fg/OM0wp91zmugH91mZQaCvhnZbWgxR6jHSIU/fVJv4=
-github.com/speedata/goxml v1.0.14/go.mod h1:I3A29aeLW3hReaAvvGy79edsdS+ajgNNgDNDBmu7mxg=
+github.com/speedata/goxml v1.0.15 h1:tW4wp3mWwX5lPR8+viR7he/3jPQ5jktij6j+OvtJHyU=
+github.com/speedata/goxml v1.0.15/go.mod h1:I3A29aeLW3hReaAvvGy79edsdS+ajgNNgDNDBmu7mxg=
+github.com/speedata/goxpath v1.0.27 h1:G4GZ5wnYWUHXoDzKdtTVZBseTX3ddD3scF9ennmEeMA=
+github.com/speedata/goxpath v1.0.27/go.mod h1:BHmSXHUCn3qQk+/CIIFphYDGFcmyLjKYkK8m2/VxWUs=
 github.com/speedata/optionparser v1.2.1 h1:h/fN19txdNyY6esRvLAEvh5ntic79r80fDI8D8+6y8g=
 github.com/speedata/optionparser v1.2.1/go.mod h1:JzOMd1kGlM5gtPBy7reOayfHsTXCvd6P4JU8BW0LicE=
 golang.org/x/net v0.57.0 h1:K5+3DljvIuDG9/Jv9rvyMywYNFCQ9RSUY6OOTTkT+tE=
