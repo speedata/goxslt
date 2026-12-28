@@ -4,25 +4,32 @@ An XSLT 3.0 processor written in Go, built on [goxml](https://github.com/speedat
 
 ## Status
 
-**Beta** — goxslt covers most commonly used XSLT features: template matching with priorities and modes, `xsl:apply-templates`, `xsl:call-template`, `xsl:next-match`, `xsl:apply-imports`, `xsl:for-each` / `xsl:for-each-group` (group-by, group-adjacent, group-starting-with, group-ending-with), `xsl:choose`, variables and parameters with type declarations, `xsl:copy` / `xsl:copy-of`, `xsl:number`, `xsl:perform-sort`, `xsl:analyze-string`, `xsl:function`, `xsl:key`, `xsl:import` / `xsl:include`, `xsl:result-document`, `xsl:source-document`, `xsl:try`/`xsl:catch`, `xsl:fork`, `xsl:namespace`, `xsl:fallback`, `xsl:where-populated`, `xsl:mode` with `on-no-match="shallow-copy"`, Text Value Templates (`expand-text`), `fn:serialize()`, and JSON processing via `json-to-xml()` / `xml-to-json()`.
+**Beta** — goxslt covers most commonly used XSLT features: template matching with priorities and modes, `xsl:apply-templates`, `xsl:call-template`, `xsl:next-match`, `xsl:apply-imports`, `xsl:for-each` / `xsl:for-each-group` (group-by, group-adjacent, group-starting-with, group-ending-with), `xsl:choose`, variables and parameters with type declarations, `xsl:copy` / `xsl:copy-of`, `xsl:number`, `xsl:perform-sort`, `xsl:iterate`, `xsl:evaluate`, `xsl:analyze-string`, `xsl:function`, `xsl:key`, `xsl:import` / `xsl:include`, `xsl:result-document`, `xsl:source-document`, `xsl:try`/`xsl:catch`, `xsl:fork`, `xsl:namespace`, `xsl:fallback`, `xsl:where-populated`, `xsl:mode`, Text Value Templates (`expand-text`), `fn:serialize()`, and JSON processing via `json-to-xml()` / `xml-to-json()`.
 
-Over 5000 tests from the [W3C XSLT 3.0 conformance test suite](https://github.com/w3c/xslt30-test) pass (~34% of the ~14700 tests across ~260 test sets).
+About 7300 of the 9669 applicable tests from the [W3C XSLT 3.0 conformance test suite](https://github.com/w3c/xslt30-test) pass (~76%). Tests that depend on features goxslt does not claim, such as streaming or schema awareness, are not counted.
 
 ### Not yet implemented
 
 - **Streaming** (`xsl:stream`, streamable modes)
 - **Schema-aware processing** (schema validation, typed values)
 - **Full package support** (`xsl:use-package`, `xsl:accept`, `xsl:expose`)
-- **`xsl:iterate`**, **`xsl:merge`**, **`xsl:evaluate`**
-- **`namespace::` axis**
-- **Unicode Collation Algorithm** is partially supported via `golang.org/x/text/collate` (`lang`, `strength`, `numeric`); `caseFirst`/`alternate`/`maxVariable` are accepted lax. `xsl:sort case-order` is honored via an internal ASCII fallback.
-- **Date/duration arithmetic** (partial)
+- **`xsl:merge`**, **`xsl:accumulator`**, **`xsl:assert`**
+- **`copy-of()`**, **`snapshot()`**, **`current-output-uri()`**, **`transform()`**
+- **Unicode Collation Algorithm** is partially supported via `golang.org/x/text/collate`
 
-See the [full documentation](https://doc.speedata.de/goxml/) for details on supported features.
+See [Limitations](https://doc.speedata.de/goxml/xslt/limitations/) for the complete list and the [full documentation](https://doc.speedata.de/goxml/) for the supported features.
 
 ## Installation
 
+With Homebrew on macOS and Linux:
+
+```bash
+brew install boxesandglue/tap/goxslt
 ```
+
+The [releases page](https://github.com/speedata/goxslt/releases/latest) has binaries for macOS, Linux and Windows. With Go 1.25 or later you can also build from source:
+
+```bash
 go install github.com/speedata/goxslt/cmd/goxslt@latest
 ```
 
